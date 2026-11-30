@@ -47,7 +47,11 @@ export default function Library() {
   const idsKey = (data ?? []).map((d) => d.id).join(',')
   const ownersKey = [...new Set((data ?? []).map((d) => d.owner_id))].join(',')
   const social = useLoad(() => getLibrarySocial(idsKey ? idsKey.split(',') : []).catch(() => ({} as Record<string, LibSocial>)), [idsKey])
-  const authors = useLoad(() => getLibraryAuthors(ownersKey ? ownersKey.split(',') : []).catch(() => ({} as Record<string, LibAuthor>)), [ownersKey])
+  // Si le chargement des profils échoue, on garde la raison pour l'afficher (au lieu de laisser la ligne d'auteur vide sans explication).
+  const [authorsErr, setAuthorsErr] = useState('')
+  const authors = useLoad(() => getLibraryAuthors(ownersKey ? ownersKey.split(',') : []).then((r) => { setAuthorsErr(''); return r }).catch((e) => { setAuthorsErr(String((e as { message?: string })?.message ?? e)); return {} as Record<string, LibAuthor> }), [ownersKey])
+  // Diagnostic temporaire : ajoute « ?debug » ou « #debug » à l'adresse du site pour voir combien d'auteurs sont reçus.
+  const debugAuthors = typeof window !== 'undefined' && window.location.href.includes('debug')
   // Étoiles : le nombre d'étoiles d'un document = le nombre d'étudiants qui l'ont mis en favori. (Corrections affichées tout de suite, avant la réponse du serveur.)
   const [starOv, setStarOv] = useState<Record<string, { on: boolean; count: number }>>({})
   const [openAuthor, setOpenAuthor] = useState<LibAuthor | null>(null)
@@ -183,6 +187,8 @@ export default function Library() {
       {publishing && <PublishForm defaultPromo={promo || 'L1'} defaultSection={section} onDone={() => { setPublishing(false); reload() }} />}
 
       <ErrorBox message={error ?? act.error} />
+      {authorsErr && <div className="notice" role="status">Les profils des auteurs n’ont pas pu être chargés : {authorsErr}</div>}
+      {debugAuthors && <div className="notice" role="status">Diagnostic : {Object.keys(authors.data ?? {}).length} auteur(s) reçu(s) pour {ownersKey ? ownersKey.split(',').length : 0} propriétaire(s) de documents{authors.loading ? ' (chargement…)' : ''}.</div>}
       {thanks && <div className="notice" role="status">{thanks}</div>}
       {loading && !data ? <Spinner /> : !shown.length ? (
         <Empty
