@@ -288,7 +288,20 @@ const refund = async (admin: ReturnType<typeof adminClient>, id: number) => { aw
 // Vérifie les noms de modèles disponibles chez ton fournisseur avant la mise en production.
 const MODEL_FAST = Deno.env.get('AI_MODEL_FAST') ?? 'gemini-2.5-flash'
 const MODEL_STRONG = Deno.env.get('AI_MODEL_STRONG') ?? 'gemini-2.5-flash'
-const modelFor = (t: Task) => (t === 'tp_write' || t === 'tp_section' || t === 'tp_plan' || t === 'tp_revise' ? MODEL_STRONG : MODEL_FAST)
+// Combos OmniRoute par type de tâche. Chaque secret est FACULTATIF : s'il est vide, on garde le comportement d'avant (aucune panne possible).
+//   AI_MODEL_CHAT  → chat, quiz, cartes demandées, planning (réponses rapides vues par l'étudiant)      [défaut : AI_MODEL_FAST]
+//   AI_MODEL_HEAVY → TP, résumés, notes structurées / enrichies (longs documents)                       [défaut : AI_MODEL_STRONG pour les TP, AI_MODEL_FAST pour le reste]
+//   AI_MODEL_LIGHT → cartes AUTOMATIQUES et vérification de documents (tâches de fond, sans attente)    [défaut : AI_MODEL_FAST]
+const envModel = (k: string) => (Deno.env.get(k) ?? '').trim() || undefined
+const MODEL_CHAT = envModel('AI_MODEL_CHAT') ?? MODEL_FAST
+const MODEL_HEAVY = envModel('AI_MODEL_HEAVY')
+const MODEL_LIGHT = envModel('AI_MODEL_LIGHT') ?? MODEL_FAST
+const modelFor = (t: Task, auto = false) => {
+  if (t === 'tp_write' || t === 'tp_section' || t === 'tp_plan' || t === 'tp_revise') return MODEL_HEAVY ?? MODEL_STRONG
+  if (t === 'summary' || t === 'structure_notes' || t === 'enrich_note') return MODEL_HEAVY ?? MODEL_FAST
+  if (t === 'cards' && auto) return MODEL_LIGHT
+  return MODEL_CHAT
+}
 // ---- Longueur demandée (« fais-moi 5 pages ») : lue dans les consignes de l'étudiant, respectée par l'IA ----
 const WORDS_PER_PAGE = 320 // une page réelle du PDF (police 13, avec titres et puces) : environ 320 mots
 const NUM_WORDS: Record<string, number> = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, quinze: 15, vingt: 20 }
@@ -648,7 +661,21 @@ async function callOpenAICompatible(model: string, system: string, turns: Turn[]
   return { text, model: used, truncated: data.choices?.[0]?.finish_reason === 'length', tokensIn: data.usage?.prompt_tokens ?? 0, tokensOut: data.usage?.completion_tokens ?? 0 }
 }
 
+// Combo de récupération (AI_MODEL_FALLBACK, par ex. « memoa ») : si le combo choisi échoue, on retente UNE fois avec lui.
+// Pas de repli si le secret est vide, si c'est déjà ce combo, ou si la première tentative a déjà pris plus de 40 s (pour ne pas faire attendre l'étudiant trop longtemps).
+const MODEL_FALLBACK = (Deno.env.get('AI_MODEL_FALLBACK') ?? '').trim()
 async function callModel(model: string, system: string, turns: Turn[], maxTokens: number) {
+  const started = Date.now()
+  try {
+    return await callModelOnce(model, system, turns, maxTokens)
+  } catch (e) {
+    if (!MODEL_FALLBACK || MODEL_FALLBACK === model || Date.now() - started > 40_000) throw e
+    console.error(`ai-gateway repli « ${model} » → « ${MODEL_FALLBACK} » :`, (e as Error).message)
+    return await callModelOnce(MODEL_FALLBACK, system, turns, maxTokens)
+  }
+}
+
+async function callModelOnce(model: string, system: string, turns: Turn[], maxTokens: number) {
   if (Deno.env.get('AI_BASE_URL')) return callOpenAICompatible(model, system, turns, maxTokens)
   const key = Deno.env.get('GEMINI_API_KEY')
   if (!key) throw new Error('GEMINI_API_KEY manquante')
@@ -879,7 +906,12 @@ async function readPhoto(req: Request, userId: string, body: Record<string, unkn
   const denied = await checkAccess(admin, userId, 'read_photo', st, 0)
   if (denied) return json(req, denied.status, { error: denied.error, code: (denied as { code?: string }).code })
   try {
-    const r = await callVision(VISION_MODEL, image)
+    const t0 = Date.now()
+    const r = await callVision(VISION_MODEL, image).catch((e) => {
+      if (!MODEL_FALLBACK || MODEL_FALLBACK === VISION_MODEL || Date.now() - t0 > 30_000) throw e
+      console.error(`ai-gateway photo repli « ${VISION_MODEL} » → « ${MODEL_FALLBACK} » :`, (e as Error).message)
+      return callVision(MODEL_FALLBACK, image)
+    })
     await logUsage(admin, { user_id: userId, task: 'read_photo', model: r.model, tokens_in: r.tokensIn, tokens_out: r.tokensOut, points: 0 })
     const text = r.text.replace(/^```[a-z]*\n?|```$/gm, '').trim()
     return json(req, 200, { text: text === 'AUCUN_TEXTE' ? '' : text })
@@ -930,8 +962,8 @@ async function reviewDoc(req: Request, userId: string, body: Record<string, unkn
     // PDF sans texte lisible (scan, photos) : rien à vérifier automatiquement.
     if (doc.file_path && text.length < 40) return 'ok'
     try {
-      const r = await callModel(MODEL_FAST, SYSTEM.review_doc, [{ role: 'user', content: `Titre : ${doc.title}\n\nDébut du document :\n${text.slice(0, 3000)}` }], 20)
-      await logUsage(admin, { user_id: userId, task: 'review_doc', model: MODEL_FAST, tokens_in: r.tokensIn, tokens_out: r.tokensOut, points: 0 })
+      const r = await callModel(MODEL_LIGHT, SYSTEM.review_doc, [{ role: 'user', content: `Titre : ${doc.title}\n\nDébut du document :\n${text.slice(0, 3000)}` }], 20)
+      await logUsage(admin, { user_id: userId, task: 'review_doc', model: MODEL_LIGHT, tokens_in: r.tokensIn, tokens_out: r.tokensOut, points: 0 })
       return /^\W*refus/i.test(r.text) ? 'refus' : 'ok'
     } catch (e) {
       console.error('review_doc', (e as Error).message)
@@ -1264,7 +1296,7 @@ Deno.serve(async (req) => {
     if (!newSession) { await refund(admin, held.id); return json(req, 503, { error: "L'assistant est momentanément indisponible. Réessaie dans un instant." }) }
   }
 
-  const model = modelFor(task)
+  const model = modelFor(task, autoCards)
   const isNote = task === 'enrich_note' || task === 'structure_notes'
   const pagesAsked = isNote ? requestedPages(prompt) : null
   const rules = isNote ? noteRules(pagesAsked, task === 'structure_notes' || !/Texte déjà écrit par l[’']étudiant\s*:\s*\n?\s*\(aucun\)/i.test(prompt)) : ''
