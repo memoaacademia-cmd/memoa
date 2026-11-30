@@ -316,6 +316,11 @@ export default function Assistant() {
         <button type="button" className="icon-btn round" onClick={fresh} aria-label="Nouvelle conversation"><Icon name="newchat" /></button>
       </div>
 
+      {pts && pts.left <= 0 && resetMs > 0 && (
+        <div className="notice" role="status" style={{ margin: '0 16px 8px', flexShrink: 0 }}>
+          Plus de points pour aujourd’hui. Il reste <strong>{countdown(resetMs - now)}</strong> avant la recharge : tes points reviennent à <strong>00 h 00</strong> (heure de Kinshasa).
+        </div>
+      )}
       <div className="as-msgs" ref={msgsRef} aria-live="polite">
         {!messages.length && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '28px 8px', textAlign: 'center' }}>

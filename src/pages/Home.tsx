@@ -14,6 +14,12 @@ import { usePref } from '../lib/prefs'
 import { Price } from '../components/PlanInfo'
 import TrialBanner from '../components/TrialBanner'
 
+/** « 6 h 59 » ou « 12 min » : temps restant avant la recharge des points (minuit, heure de Kinshasa). */
+function countdown(ms: number): string {
+  const m = Math.max(0, Math.ceil(ms / 60_000))
+  return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`
+}
+
 const COURSE_COLORS = ['#0B5D54', '#22345A', '#A5600A', '#9A4A32']
 
 function Spine({ color }: { color: string }) {
@@ -29,6 +35,15 @@ export default function Home() {
   const streak = currentStreak(days)
   const pts = usePoints()
   const plan = usePlan()
+  // À zéro point : le temps restant avant la recharge se met à jour chaque minute.
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const noPoints = !!pts && pts.left <= 0
+  useEffect(() => {
+    if (!noPoints) return
+    const t = window.setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => window.clearInterval(t)
+  }, [noPoints])
+  const resetAtMs = pts?.resetAt ? new Date(pts.resetAt).getTime() : 0
   const [promoDay, setPromoDay] = usePref('home-promo-day', '')
   const today = new Date().toDateString()
   const showPromo = (plan.state === 'free' || plan.state === 'expired') && promoDay !== today
@@ -74,6 +89,12 @@ export default function Home() {
           </Link>
         </div>
       </div>
+
+      {noPoints && resetAtMs > nowMs && (
+        <div className="notice" role="status">
+          Plus de points pour aujourd’hui. Il reste <strong>{countdown(resetAtMs - nowMs)}</strong> avant la recharge : tes points reviennent à <strong>00 h 00</strong> (heure de Kinshasa).
+        </div>
+      )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <span className="hm-eyebrow">{eyebrow}</span>
