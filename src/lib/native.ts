@@ -20,6 +20,10 @@ interface FilesystemPlugin { writeFile(o: { path: string; data: string; director
 interface SharePlugin { share(o: { title?: string; url?: string; dialogTitle?: string }): Promise<unknown> }
 interface BrowserPlugin { open(o: { url: string }): Promise<void>; close?(): Promise<void> }
 interface AppPlugin { addListener(event: 'appUrlOpen', cb: (e: { url: string }) => void): unknown }
+interface NetworkPlugin {
+  getStatus(): Promise<{ connected: boolean }>
+  addListener(event: 'networkStatusChange', cb: (s: { connected: boolean }) => void): unknown
+}
 interface FileOpenerPlugin { open(o: { filePath: string; contentType?: string; openWithDefault?: boolean }): Promise<void> }
 interface TtsPlugin {
   speak(o: { text: string; lang: string; rate: number; pitch: number; volume: number; category?: string }): Promise<void>
@@ -147,11 +151,29 @@ function installDownloads(): void {
   }) as typeof window.open
 }
 
+/* ----------------------------- État du réseau (en ligne / hors ligne) ----------------------------- */
+
+// Dans l'APK, navigator.onLine reste souvent « vrai » même sans réseau. On le remplace par l'état réel donné par Android,
+// et on envoie les événements « online » / « offline » que l'application écoute déjà.
+function installNetwork(): void {
+  const net = plugin<NetworkPlugin>('Network')
+  if (!net) return
+  let connected = true
+  try { Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => connected }) } catch { return }
+  const apply = (c: boolean) => {
+    if (c === connected) return
+    connected = c
+    window.dispatchEvent(new Event(c ? 'online' : 'offline'))
+  }
+  void net.getStatus().then((s) => apply(s.connected)).catch(() => { /* on garde l'état par défaut */ })
+  try { net.addListener('networkStatusChange', (s) => apply(s.connected)) } catch { /* sans gravité */ }
+}
+
 /* ----------------------------- Lecture à voix haute ----------------------------- */
 
 function installSpeech(): void {
   const w = window as unknown as Record<string, unknown>
-  if ('speechSynthesis' in w) return // le téléphone sait déjà le faire
+  // Dans l'APK, la voix de Chrome (WebView) existe mais reste muette : on la remplace par le module Android de lecture.
   const tts = plugin<TtsPlugin>('TextToSpeech')
   if (!tts) return
   class Utterance {
@@ -242,6 +264,7 @@ function installAuthReturn(client: AuthClient | null): void {
 export function installNativeBridge(client: AuthClient | null): void {
   if (!isNative()) return
   try { installDownloads() } catch { /* sans gravité */ }
+  try { installNetwork() } catch { /* sans gravité */ }
   try { installSpeech() } catch { /* sans gravité */ }
   try { installAuthReturn(client) } catch { /* sans gravité */ }
 }
