@@ -2,7 +2,7 @@
 // Sur le site web, RIEN de ce fichier ne s'active : isNative() est faux et installNativeBridge() ne fait rien.
 // Les modules Android (fichiers, partage, navigateur, voix…) sont appelés par leur nom grâce à @capacitor/core.
 
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core'
 
 /** Vrai seulement dans l'APK Android (sur le site web, Capacitor répond « non »). */
 export const isNative = (): boolean => {
@@ -260,6 +260,47 @@ function installAuthReturn(client: AuthClient | null): void {
   })
 }
 
+/* ----------------------------- Mise à jour à distance (écrans et code web) ----------------------------- */
+
+// Active seulement si la construction définit VITE_OTA=1. Pour le Play Store : ne plus le définir.
+interface UpdaterPlugin {
+  notifyAppReady(): Promise<unknown>
+  download(o: { url: string; version: string; checksum?: string }): Promise<{ id: string }>
+  next(o: { id: string }): Promise<unknown>
+}
+
+const OTA_BASE = 'https://github.com/memoaacademia-cmd/memoa/releases/download'
+const OTA_TRIED = 'memoa-ota-tried'
+
+async function checkUpdate(updater: UpdaterPlugin): Promise<void> {
+  const mine = Number(import.meta.env.VITE_BUNDLE_VERSION)
+  const channel = String(import.meta.env.VITE_OTA_CHANNEL ?? '')
+  if (!mine || !channel) return
+  const res = await CapacitorHttp.get({ url: `${OTA_BASE}/${channel}/version.json?t=${Date.now()}` })
+  if (res.status !== 200) return
+  const info = (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as { version?: number; file?: string; checksum?: string }
+  const version = Number(info.version)
+  if (!info.file || !(version > mine)) return
+  // Une version déjà essayée (puis annulée parce qu'elle ne démarrait pas) n'est pas retéléchargée.
+  if (localStorage.getItem(OTA_TRIED) === String(version)) return
+  const bundle = await updater.download({ url: `${OTA_BASE}/${channel}/${info.file}`, version: String(version), checksum: info.checksum })
+  await updater.next({ id: bundle.id }) // appliquée quand l'application passe en arrière-plan ou redémarre
+  localStorage.setItem(OTA_TRIED, String(version))
+}
+
+function installUpdates(): void {
+  if (import.meta.env.VITE_OTA !== '1') return
+  const updater = plugin<UpdaterPlugin>('CapacitorUpdater')
+  if (!updater) return
+  // On confirme seulement si l'écran s'est affiché : sinon le module revient à la version précédente.
+  window.setTimeout(() => {
+    if (!document.getElementById('root')?.childElementCount) return
+    void updater.notifyAppReady()
+      .then(() => checkUpdate(updater))
+      .catch(() => { /* pas de réseau ou téléchargement coupé : on réessaiera au prochain démarrage */ })
+  }, 1500)
+}
+
 /** À appeler une fois au démarrage. Sur le site web : ne fait rien. */
 export function installNativeBridge(client: AuthClient | null): void {
   if (!isNative()) return
@@ -267,4 +308,5 @@ export function installNativeBridge(client: AuthClient | null): void {
   try { installNetwork() } catch { /* sans gravité */ }
   try { installSpeech() } catch { /* sans gravité */ }
   try { installAuthReturn(client) } catch { /* sans gravité */ }
+  try { installUpdates() } catch { /* sans gravité */ }
 }
