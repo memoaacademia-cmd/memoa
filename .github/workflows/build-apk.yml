@@ -40,13 +40,15 @@ jobs:
         run: npm install --no-audit --no-fund
 
       # Capacitor est ajouté seulement ici, dans la copie temporaire de GitHub : le package.json du dépôt n'est pas modifié.
-      # Sans --no-save, les modules sont inscrits dans le package.json temporaire, et Capacitor les met bien dans l'APK.
-      # Si les deux modules « communauté » (voix, ouverture de PDF) n'existent pas en version 7, on réessaie sans eux.
+      # Les modules « communauté » (voix, ouverture de PDF) sont installés séparément : si l'un échoue, l'autre reste.
+      # La voix existe en version 6 (compatible Capacitor 7). L'ouverture de PDF : version 7, sinon 6.
       - name: Installer Capacitor et les modules Android
         run: |
-          BASE="@capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7"
-          npm install --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
-            || npm install --no-audit --no-fund $BASE
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7 @capacitor/network@7
+          npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
+          npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
+          echo "--- Modules Capacitor installés ---"
+          npm ls --depth=0 | grep -i capacitor
 
       - name: Vérifier que les fichiers du kit APK sont bien là
         run: |
@@ -118,24 +120,4 @@ jobs:
               a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher.png")
               a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher_round.png")
               m = Image.open("public/icon-maskable-512.png").convert("RGBA")
-              m.resize((fg, fg), Image.LANCZOS).save(f"{d}/ic_launcher_foreground.png")
-          bg = f"{res}/values/ic_launcher_background.xml"
-          if os.path.exists(bg):
-              t = open(bg, encoding="utf-8").read().replace("#FFFFFF", "#0B1513").replace("#ffffff", "#0B1513")
-              open(bg, "w", encoding="utf-8").write(t)
-          print("logo ok")
-          PY
-
-      - name: Copier l'application dans le projet Android
-        run: npx cap sync android
-
-      - name: Construire l'APK de test
-        working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
-
-      - name: Publier l'APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: memoa-apk-test
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+              m.resize((fg, fg),
