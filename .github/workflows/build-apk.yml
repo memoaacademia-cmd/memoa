@@ -191,7 +191,9 @@ jobs:
           FILE="bundle-$GITHUB_RUN_NUMBER.zip"
           (cd dist && zip -qr "../$FILE" .)
           ls -lh "$FILE"
-          printf '{"version": %s, "file": "%s"}\n' "$GITHUB_RUN_NUMBER" "$FILE" > version.json
+          SUM="$(sha256sum "$FILE" | cut -d ' ' -f 1)"
+          printf '{"version": %s, "file": "%s", "checksum": "%s"}\n' "$GITHUB_RUN_NUMBER" "$FILE" "$SUM" > version.json
+          cat version.json
           gh release view "$OTA_CHANNEL" >/dev/null 2>&1 || gh release create "$OTA_CHANNEL" --prerelease --target "$GITHUB_SHA" --title "Mises à jour à distance ($OTA_CHANNEL)" --notes "Utilisé par l'application Android. Ne pas supprimer."
           gh release upload "$OTA_CHANNEL" "$FILE" --clobber
           gh release upload "$OTA_CHANNEL" version.json --clobber
