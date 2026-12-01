@@ -265,7 +265,7 @@ function installAuthReturn(client: AuthClient | null): void {
 // Active seulement si la construction définit VITE_OTA=1. Pour le Play Store : ne plus le définir.
 interface UpdaterPlugin {
   notifyAppReady(): Promise<unknown>
-  download(o: { url: string; version: string }): Promise<{ id: string }>
+  download(o: { url: string; version: string; checksum?: string }): Promise<{ id: string }>
   next(o: { id: string }): Promise<unknown>
 }
 
@@ -279,14 +279,14 @@ async function checkUpdate(updater: UpdaterPlugin): Promise<void> {
   say(`Version ${mine}`)
   const res = await CapacitorHttp.get({ url: `${OTA_BASE}/${channel}/version.json?t=${Date.now()}` })
   if (res.status !== 200) { say(`GitHub a répondu ${res.status}`); return }
-  const info = (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as { version?: number; file?: string }
+  const info = (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as { version?: number; file?: string; checksum?: string }
   const version = Number(info.version)
   say(`En ligne : ${version}`)
   if (!info.file || !(version > mine)) { say('Déjà à jour'); return }
   // Une version déjà essayée (puis annulée parce qu'elle ne démarrait pas) n'est pas retéléchargée.
   if (localStorage.getItem(OTA_TRIED) === String(version)) { say('Version déjà essayée'); return }
   say('Téléchargement…')
-  const bundle = await updater.download({ url: `${OTA_BASE}/${channel}/${info.file}`, version: String(version) })
+  const bundle = await updater.download({ url: `${OTA_BASE}/${channel}/${info.file}`, version: String(version), checksum: info.checksum })
   await updater.next({ id: bundle.id }) // appliquée quand l'application passe en arrière-plan ou redémarre
   localStorage.setItem(OTA_TRIED, String(version))
   say('Prête : ferme complètement Memoa puis rouvre')
