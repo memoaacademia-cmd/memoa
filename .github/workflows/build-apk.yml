@@ -39,14 +39,21 @@ jobs:
       - name: Installer l'application
         run: npm install --no-audit --no-fund
 
-      # Capacitor est ajouté seulement ici, sans modifier package.json : le code de l'app reste intact.
-      # Un seul npm install : un second effacerait les modules du premier (--no-save).
+      # Capacitor est ajouté seulement ici, dans la copie temporaire de GitHub : le package.json du dépôt n'est pas modifié.
+      # Sans --no-save, les modules sont inscrits dans le package.json temporaire, et Capacitor les met bien dans l'APK.
       # Si les deux modules « communauté » (voix, ouverture de PDF) n'existent pas en version 7, on réessaie sans eux.
       - name: Installer Capacitor et les modules Android (sans toucher package.json)
         run: |
           BASE="@capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7"
-          npm install --no-save --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
-            || npm install --no-save --no-audit --no-fund $BASE
+          npm install --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
+            || npm install --no-audit --no-fund $BASE
+
+      - name: Vérifier que les fichiers du kit APK sont bien là
+        run: |
+          test -f src/lib/native.ts || { echo "MANQUE : src/lib/native.ts"; exit 1; }
+          grep -q installNativeBridge src/main.tsx || { echo "MANQUE : src/main.tsx n'est pas la version du kit"; exit 1; }
+          grep -q nativeGoogleSignIn src/lib/api.ts || { echo "MANQUE : src/lib/api.ts n'est pas la version du kit"; exit 1; }
+          echo "Fichiers du kit présents."
 
       - name: Construire l'application web
         run: npm run build
@@ -95,20 +102,29 @@ jobs:
           grep -c "RECORD_AUDIO" android/app/src/main/AndroidManifest.xml
           grep -c "com.memoaacademia.app" android/app/src/main/AndroidManifest.xml
 
+      # Si le logo échoue, l'APK se construit quand même (avec le logo par défaut) : l'étape ne bloque pas.
       - name: Mettre le logo Memoa (remplace le logo par défaut)
+        continue-on-error: true
         run: |
-          RES=android/app/src/main/res
-          for d in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
-            IFS=: read dens size fg <<< "$d"
-            mkdir -p "$RES/mipmap-$dens"
-            convert public/icon-512.png -resize ${size}x${size} "$RES/mipmap-$dens/ic_launcher.png"
-            convert public/icon-512.png -resize ${size}x${size} "$RES/mipmap-$dens/ic_launcher_round.png"
-            convert public/icon-maskable-512.png -resize ${fg}x${fg} "$RES/mipmap-$dens/ic_launcher_foreground.png"
-          done
-          # Couleur de fond de l'icône : celle du logo.
-          if [ -f "$RES/values/ic_launcher_background.xml" ]; then
-            sed -i 's/#FFFFFF/#0B1513/I' "$RES/values/ic_launcher_background.xml"
-          fi
+          python3 -c "import PIL" 2>/dev/null || pip install --quiet --break-system-packages pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image
+          res = "android/app/src/main/res"
+          for dens, size, fg in [("mdpi", 48, 108), ("hdpi", 72, 162), ("xhdpi", 96, 216), ("xxhdpi", 144, 324), ("xxxhdpi", 192, 432)]:
+              d = f"{res}/mipmap-{dens}"
+              os.makedirs(d, exist_ok=True)
+              a = Image.open("public/icon-512.png").convert("RGBA")
+              a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher.png")
+              a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher_round.png")
+              m = Image.open("public/icon-maskable-512.png").convert("RGBA")
+              m.resize((fg, fg), Image.LANCZOS).save(f"{d}/ic_launcher_foreground.png")
+          bg = f"{res}/values/ic_launcher_background.xml"
+          if os.path.exists(bg):
+              t = open(bg, encoding="utf-8").read().replace("#FFFFFF", "#0B1513").replace("#ffffff", "#0B1513")
+              open(bg, "w", encoding="utf-8").write(t)
+          print("logo ok")
+          PY
 
       - name: Copier l'application dans le projet Android
         run: npx cap sync android
