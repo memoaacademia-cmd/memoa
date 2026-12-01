@@ -7,6 +7,10 @@ on:
     branches: [apk]
   workflow_dispatch:
 
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -36,8 +40,13 @@ jobs:
         run: npm install --no-audit --no-fund
 
       # Capacitor est ajouté seulement ici, sans modifier package.json : le code de l'app reste intact.
-      - name: Installer Capacitor (sans toucher package.json)
-        run: npm install --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+      # Un seul npm install : un second effacerait les modules du premier (--no-save).
+      # Si les deux modules « communauté » (voix, ouverture de PDF) n'existent pas en version 7, on réessaie sans eux.
+      - name: Installer Capacitor et les modules Android (sans toucher package.json)
+        run: |
+          BASE="@capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7"
+          npm install --no-save --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
+            || npm install --no-save --no-audit --no-fund $BASE
 
       - name: Construire l'application web
         run: npm run build
@@ -58,6 +67,48 @@ jobs:
 
       - name: Créer le projet Android
         run: npx cap add android
+
+      - name: Autorisations Android (micro, voix) et retour de la connexion Google
+        run: |
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, encoding="utf-8").read()
+          perms = (
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n'
+              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'
+              '    <queries>\n'
+              '        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>\n'
+              '    </queries>\n'
+          )
+          s = s.replace("<application", perms + "    <application", 1)
+          link = (
+              '            <intent-filter>\n'
+              '                <action android:name="android.intent.action.VIEW" />\n'
+              '                <category android:name="android.intent.category.DEFAULT" />\n'
+              '                <category android:name="android.intent.category.BROWSABLE" />\n'
+              '                <data android:scheme="com.memoaacademia.app" android:host="auth" />\n'
+              '            </intent-filter>\n'
+          )
+          s = s.replace("</activity>", link + "        </activity>", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          grep -c "RECORD_AUDIO" android/app/src/main/AndroidManifest.xml
+          grep -c "com.memoaacademia.app" android/app/src/main/AndroidManifest.xml
+
+      - name: Mettre le logo Memoa (remplace le logo par défaut)
+        run: |
+          RES=android/app/src/main/res
+          for d in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
+            IFS=: read dens size fg <<< "$d"
+            mkdir -p "$RES/mipmap-$dens"
+            convert public/icon-512.png -resize ${size}x${size} "$RES/mipmap-$dens/ic_launcher.png"
+            convert public/icon-512.png -resize ${size}x${size} "$RES/mipmap-$dens/ic_launcher_round.png"
+            convert public/icon-maskable-512.png -resize ${fg}x${fg} "$RES/mipmap-$dens/ic_launcher_foreground.png"
+          done
+          # Couleur de fond de l'icône : celle du logo.
+          if [ -f "$RES/values/ic_launcher_background.xml" ]; then
+            sed -i 's/#FFFFFF/#0B1513/I' "$RES/values/ic_launcher_background.xml"
+          fi
 
       - name: Copier l'application dans le projet Android
         run: npx cap sync android
