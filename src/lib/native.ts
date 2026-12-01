@@ -275,34 +275,17 @@ const OTA_TRIED = 'memoa-ota-tried'
 async function checkUpdate(updater: UpdaterPlugin): Promise<void> {
   const mine = Number(import.meta.env.VITE_BUNDLE_VERSION)
   const channel = String(import.meta.env.VITE_OTA_CHANNEL ?? '')
-  if (!mine || !channel) { say('Numéro de version ou canal manquant'); return }
-  say(`Version ${mine}`)
+  if (!mine || !channel) return
   const res = await CapacitorHttp.get({ url: `${OTA_BASE}/${channel}/version.json?t=${Date.now()}` })
-  if (res.status !== 200) { say(`GitHub a répondu ${res.status}`); return }
+  if (res.status !== 200) return
   const info = (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as { version?: number; file?: string; checksum?: string }
   const version = Number(info.version)
-  say(`En ligne : ${version}`)
-  if (!info.file || !(version > mine)) { say('Déjà à jour'); return }
+  if (!info.file || !(version > mine)) return
   // Une version déjà essayée (puis annulée parce qu'elle ne démarrait pas) n'est pas retéléchargée.
-  if (localStorage.getItem(OTA_TRIED) === String(version)) { say('Version déjà essayée'); return }
-  say('Téléchargement…')
+  if (localStorage.getItem(OTA_TRIED) === String(version)) return
   const bundle = await updater.download({ url: `${OTA_BASE}/${channel}/${info.file}`, version: String(version), checksum: info.checksum })
   await updater.next({ id: bundle.id }) // appliquée quand l'application passe en arrière-plan ou redémarre
   localStorage.setItem(OTA_TRIED, String(version))
-  say('Prête : ferme complètement Memoa puis rouvre')
-}
-
-// TEMPORAIRE (diagnostic) : affiche à l'écran ce que fait la mise à jour à distance.
-function say(text: string): void {
-  let el = document.getElementById('memoa-ota-info')
-  if (!el) {
-    el = document.createElement('div')
-    el.id = 'memoa-ota-info'
-    el.style.cssText = 'position:fixed;left:16px;right:16px;bottom:96px;z-index:99999;padding:12px;border-radius:12px;background:#0B1513;color:#fff;text-align:center;font-size:14px;word-break:break-word'
-    el.onclick = () => el?.remove()
-    document.body.appendChild(el)
-  }
-  el.textContent += (el.textContent ? ' | ' : '') + text
 }
 
 function installUpdates(): void {
@@ -314,7 +297,7 @@ function installUpdates(): void {
     if (!document.getElementById('root')?.childElementCount) return
     void updater.notifyAppReady()
       .then(() => checkUpdate(updater))
-      .catch((e: unknown) => say(`Erreur : ${e instanceof Error ? e.message : JSON.stringify(e)}`))
+      .catch(() => { /* pas de réseau ou téléchargement coupé : on réessaiera au prochain démarrage */ })
   }, 1500)
 }
 
