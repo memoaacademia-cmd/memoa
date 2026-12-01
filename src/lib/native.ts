@@ -1,24 +1,18 @@
 // Pont entre l'application web et l'APK Android (Capacitor).
 // Sur le site web, RIEN de ce fichier ne s'active : isNative() est faux et installNativeBridge() ne fait rien.
-// Les modules Android (fichiers, partage, navigateur, voix…) sont appelés par leur nom via window.Capacitor,
-// donc le code web n'a besoin d'aucune dépendance supplémentaire.
+// Les modules Android (fichiers, partage, navigateur, voix…) sont appelés par leur nom grâce à @capacitor/core.
 
-interface CapacitorGlobal {
-  isNativePlatform?: () => boolean
-  registerPlugin?: (name: string) => unknown
-}
-const cap = (): CapacitorGlobal | undefined => (typeof window === 'undefined' ? undefined : (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor)
+import { Capacitor, registerPlugin } from '@capacitor/core'
 
-/** Vrai seulement dans l'APK Android. */
+/** Vrai seulement dans l'APK Android (sur le site web, Capacitor répond « non »). */
 export const isNative = (): boolean => {
-  try { return Boolean(cap()?.isNativePlatform?.()) } catch { return false }
+  try { return Capacitor.isNativePlatform() } catch { return false }
 }
 
 const cache: Record<string, unknown> = {}
 function plugin<T>(name: string): T | null {
-  const c = cap()
-  if (!c?.registerPlugin) return null
-  if (!(name in cache)) { try { cache[name] = c.registerPlugin(name) } catch { cache[name] = null } }
+  if (!isNative()) return null
+  if (!(name in cache)) { try { cache[name] = registerPlugin<T>(name) } catch { cache[name] = null } }
   return (cache[name] as T | null) ?? null
 }
 
