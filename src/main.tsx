@@ -5,7 +5,8 @@ import ErrorBoundary from './components/ErrorBoundary'
 import NoticeBar from './components/NoticeBar'
 import { installTracking } from './lib/track'
 import { getPref } from './lib/prefs'
-import { isConfigured } from './lib/supabase'
+import { isConfigured, supabase } from './lib/supabase'
+import { installNativeBridge, isNative } from './lib/native'
 import { PARTNER_PROGRAM_ENABLED } from './lib/features'
 import { captureRefFromUrl, prepareInstall } from './lib/referral'
 import './styles.css'
@@ -18,6 +19,9 @@ if (PARTNER_PROGRAM_ENABLED) {
   const refCode = captureRefFromUrl()
   if (refCode) prepareInstall(refCode)
 }
+
+// APK Android : PDF, voix, connexion Google. Sur le site web, cette ligne ne fait rien.
+installNativeBridge(supabase)
 
 const root = document.getElementById('root') as HTMLElement
 if (!isConfigured) {
@@ -38,7 +42,7 @@ if (!isConfigured) {
 installTracking()
 
 // Rend le site installable sur l'écran d'accueil. Sans effet si le navigateur ne le permet pas.
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !isNative()) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('./sw.js')
