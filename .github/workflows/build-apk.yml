@@ -39,14 +39,14 @@ jobs:
       - name: Installer l'application
         run: npm install --no-audit --no-fund
 
-      # Capacitor est ajouté seulement ici, sans modifier package.json : le code de l'app reste intact.
-      # Un seul npm install : un second effacerait les modules du premier (--no-save).
+      # Capacitor est ajouté seulement ici, dans la copie temporaire de GitHub : le package.json du dépôt n'est pas modifié.
+      # Sans --no-save, les modules sont inscrits dans le package.json temporaire, et Capacitor les met bien dans l'APK.
       # Si les deux modules « communauté » (voix, ouverture de PDF) n'existent pas en version 7, on réessaie sans eux.
-      - name: Installer Capacitor et les modules Android (sans toucher package.json)
+      - name: Installer Capacitor et les modules Android
         run: |
           BASE="@capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7"
-          npm install --no-save --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
-            || npm install --no-save --no-audit --no-fund $BASE
+          npm install --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
+            || npm install --no-audit --no-fund $BASE
 
       - name: Vérifier que les fichiers du kit APK sont bien là
         run: |
