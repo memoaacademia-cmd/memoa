@@ -7,6 +7,9 @@ interface InstallPromptEvent extends Event {
   userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
 }
 
+// Lien public stable de la dernière APK signée (Release GitHub « apk-latest »).
+const APK_URL = 'https://github.com/memoaacademia-cmd/memoa/releases/download/apk-latest/memoa.apk'
+
 function Step({ n, children }: { n: number; children: ReactNode }) {
   return (
     <li style={{ display: 'flex', gap: 12, alignItems: 'flex-start', lineHeight: 1.45 }}>
@@ -50,6 +53,8 @@ export default function Install() {
   const iosSafari = isIos && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram|Line\/|MicroMessenger|GSA\//i.test(ua)
   const device = /iPad/i.test(ua) || (macTouch && !/iPhone/i.test(ua)) ? 'IPAD' : 'IPHONE'
   const isAndroid = /Android/i.test(ua)
+  // Dans l'APK, on ne propose pas de télécharger l'APK.
+  const inApk = typeof window !== 'undefined' && !!(window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
   const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true)
 
   useEffect(() => {
@@ -84,6 +89,11 @@ export default function Install() {
   /** Un seul gros bouton pour tout le monde : installe directement quand le navigateur le permet, sinon montre les étapes. */
   async function installNow() {
     setNote('')
+    if (isAndroid && !inApk) {
+      setNote('Téléchargement lancé. Ouvre le fichier Memoa téléchargé, puis autorise l’installation si Android te le demande.')
+      window.location.href = APK_URL
+      return
+    }
     if (ev) return install()
     if (isIos && !iosSafari) setNote('Tu n’es pas dans Safari. Ouvre ce lien dans Safari (menu ⋯ ou icône boussole, puis « Ouvrir dans Safari »), puis suis les étapes ci-dessous.')
     else if (isIos) {
@@ -180,7 +190,7 @@ export default function Install() {
             Installer Memoa
           </button>
           <span className="muted" style={{ textAlign: 'center' }}>
-            {ev ? 'Un seul geste : ton téléphone te demande de confirmer.' : isIos ? 'Sur iPhone, Apple demande 3 touches : voici lesquelles.' : 'Touche le bouton : on t’installe l’application ou on te montre comment.'}
+            {isAndroid && !inApk ? 'Touche le bouton : l’application Android (APK) se télécharge. Android peut te demander d’autoriser l’installation.' : ev ? 'Un seul geste : ton téléphone te demande de confirmer.' : isIos ? 'Sur iPhone, Apple demande 3 touches : voici lesquelles.' : 'Touche le bouton : on t’installe l’application ou on te montre comment.'}
           </span>
           {note && <div className="notice" role="status">{note}</div>}
         </>
