@@ -11,6 +11,13 @@ concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
+# Changer ota-n1 en ota-n2 quand on ajoute un module Android ou une autorisation (il faut alors une nouvelle APK).
+env:
+  OTA_CHANNEL: ota-n1
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -45,6 +52,7 @@ jobs:
       - name: Installer Capacitor et les modules Android
         run: |
           npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7 @capacitor/network@7
+          npm install --no-audit --no-fund @capgo/capacitor-updater@lts-v7
           npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
           npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
           echo "--- Modules Capacitor installés ---"
@@ -58,8 +66,12 @@ jobs:
           echo "Fichiers du kit présents."
 
       - name: Construire l'application web
-        run: npm run build
+        run: |
+          export VITE_BUNDLE_VERSION="$GITHUB_RUN_NUMBER" VITE_OTA_CHANNEL="$OTA_CHANNEL"
+          npm run build
         env:
+          # Mise à jour à distance. Pour le Play Store : mettre '0'.
+          VITE_OTA: '1'
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
@@ -70,7 +82,8 @@ jobs:
             "appId": "com.memoaacademia.app",
             "appName": "Memoa",
             "webDir": "dist",
-            "android": { "allowMixedContent": false }
+            "android": { "allowMixedContent": false },
+            "plugins": { "CapacitorUpdater": { "autoUpdate": false, "statsUrl": "", "appReadyTimeout": 15000, "resetWhenUpdate": true } }
           }
           JSON
 
@@ -167,3 +180,18 @@ jobs:
           name: memoa-apk-signee
           path: memoa.apk
           if-no-files-found: error
+
+      # Mise à jour à distance : le contenu de dist/ est publié dans une « Release » GitHub que l'application consulte.
+      - name: Publier la mise à jour à distance
+        if: github.ref == 'refs/heads/apk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FILE="bundle-$GITHUB_RUN_NUMBER.zip"
+          (cd dist && zip -qr "../$FILE" .)
+          ls -lh "$FILE"
+          printf '{"version": %s, "file": "%s"}\n' "$GITHUB_RUN_NUMBER" "$FILE" > version.json
+          gh release view "$OTA_CHANNEL" >/dev/null 2>&1 || gh release create "$OTA_CHANNEL" --prerelease --target "$GITHUB_SHA" --title "Mises à jour à distance ($OTA_CHANNEL)" --notes "Utilisé par l'application Android. Ne pas supprimer."
+          gh release upload "$OTA_CHANNEL" "$FILE" --clobber
+          gh release upload "$OTA_CHANNEL" version.json --clobber
