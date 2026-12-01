@@ -1,10 +1,8 @@
-name: Construire l'APK Android (signée)
+name: Test IA hors ligne (llm-test)
 
-# Se lance quand on pousse sur la branche "apk", ou à la main depuis l'onglet Actions.
-# N'affecte PAS le site publié : le déploiement GitHub Pages reste sur la branche main.
+# BRANCHE JETABLE DE TEST : ne jamais fusionner ce fichier dans apk ni main.
+# Se lance seulement à la main (Actions > Run workflow, branche llm-test). Ne publie rien.
 on:
-  push:
-    branches: [apk]
   workflow_dispatch:
 
 concurrency:
@@ -14,9 +12,8 @@ concurrency:
 permissions:
   contents: write
 
-# Changer ota-n1 en ota-n2 quand on ajoute un module Android ou une autorisation (il faut alors une nouvelle APK).
 env:
-  OTA_CHANNEL: ota-n1
+  OTA_CHANNEL: ota-test
 
 jobs:
   apk:
@@ -53,6 +50,7 @@ jobs:
         run: |
           npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7 @capacitor/network@7
           npm install --no-audit --no-fund @capgo/capacitor-updater@lts-v7
+          npm install --no-audit --no-fund @capgo/capacitor-llm@7.2.15
           npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
           npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
           echo "--- Modules Capacitor installés ---"
@@ -70,8 +68,8 @@ jobs:
           export VITE_BUNDLE_VERSION="$GITHUB_RUN_NUMBER" VITE_OTA_CHANNEL="$OTA_CHANNEL"
           npm run build
         env:
-          # Mise à jour à distance. Pour le Play Store : mettre '0'.
-          VITE_OTA: '1'
+          # Test : mise à jour à distance désactivée.
+          VITE_OTA: '0'
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
@@ -89,6 +87,12 @@ jobs:
 
       - name: Créer le projet Android
         run: npx cap add android
+
+      # Le plugin IA demande Android 7 (API 24) au minimum.
+      - name: Version Android minimale 24
+        run: |
+          sed -i "s/minSdkVersion = [0-9]*/minSdkVersion = 24/" android/variables.gradle
+          grep -n "minSdkVersion" android/variables.gradle
 
       - name: Autorisations Android (micro, voix) et retour de la connexion Google
         run: |
@@ -177,33 +181,6 @@ jobs:
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:
-          name: memoa-apk-signee
+          name: memoa-apk-llm-test
           path: memoa.apk
           if-no-files-found: error
-
-      # Mise à jour à distance : le contenu de dist/ est publié dans une « Release » GitHub que l'application consulte.
-      - name: Publier la mise à jour à distance
-        if: github.ref == 'refs/heads/apk'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          FILE="bundle-$GITHUB_RUN_NUMBER.zip"
-          (cd dist && zip -qr "../$FILE" .)
-          ls -lh "$FILE"
-          SUM="$(sha256sum "$FILE" | cut -d ' ' -f 1)"
-          printf '{"version": %s, "file": "%s", "checksum": "%s"}\n' "$GITHUB_RUN_NUMBER" "$FILE" "$SUM" > version.json
-          cat version.json
-          gh release view "$OTA_CHANNEL" >/dev/null 2>&1 || gh release create "$OTA_CHANNEL" --prerelease --target "$GITHUB_SHA" --title "Mises à jour à distance ($OTA_CHANNEL)" --notes "Utilisé par l'application Android. Ne pas supprimer."
-          gh release upload "$OTA_CHANNEL" "$FILE" --clobber
-          gh release upload "$OTA_CHANNEL" version.json --clobber
-
-      # Lien public stable pour télécharger l'APK : .../releases/download/apk-latest/memoa.apk (distinct de ota-n1).
-      - name: Publier l'APK téléchargeable
-        if: github.ref == 'refs/heads/apk'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --target "$GITHUB_SHA" --title "Memoa pour Android (APK)" --notes "Dernière APK signée de Memoa. Le lien memoa.apk reste toujours le même."
-          gh release upload apk-latest memoa.apk --clobber
