@@ -40,13 +40,15 @@ jobs:
         run: npm install --no-audit --no-fund
 
       # Capacitor est ajouté seulement ici, dans la copie temporaire de GitHub : le package.json du dépôt n'est pas modifié.
-      # Sans --no-save, les modules sont inscrits dans le package.json temporaire, et Capacitor les met bien dans l'APK.
-      # Si les deux modules « communauté » (voix, ouverture de PDF) n'existent pas en version 7, on réessaie sans eux.
-      - name: Installer Capacitor et les modules Android (sans toucher package.json)
+      # Les modules « communauté » (voix, ouverture de PDF) sont installés séparément : si l'un échoue, l'autre reste.
+      # La voix existe en version 6 (compatible Capacitor 7). L'ouverture de PDF : version 7, sinon 6.
+      - name: Installer Capacitor et les modules Android
         run: |
-          BASE="@capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7"
-          npm install --no-audit --no-fund $BASE @capacitor-community/text-to-speech@7 @capacitor-community/file-opener@7 \
-            || npm install --no-audit --no-fund $BASE
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7
+          npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
+          npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
+          echo "--- Modules Capacitor installés ---"
+          npm ls --depth=0 | grep -i capacitor
 
       - name: Vérifier que les fichiers du kit APK sont bien là
         run: |
