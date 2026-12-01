@@ -197,3 +197,13 @@ jobs:
           gh release view "$OTA_CHANNEL" >/dev/null 2>&1 || gh release create "$OTA_CHANNEL" --prerelease --target "$GITHUB_SHA" --title "Mises à jour à distance ($OTA_CHANNEL)" --notes "Utilisé par l'application Android. Ne pas supprimer."
           gh release upload "$OTA_CHANNEL" "$FILE" --clobber
           gh release upload "$OTA_CHANNEL" version.json --clobber
+
+      # Lien public stable pour télécharger l'APK : .../releases/download/apk-latest/memoa.apk (distinct de ota-n1).
+      - name: Publier l'APK téléchargeable
+        if: github.ref == 'refs/heads/apk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --target "$GITHUB_SHA" --title "Memoa pour Android (APK)" --notes "Dernière APK signée de Memoa. Le lien memoa.apk reste toujours le même."
+          gh release upload apk-latest memoa.apk --clobber
