@@ -1,4 +1,4 @@
-name: Construire l'APK Android (test)
+name: Construire l'APK Android (signée)
 
 # Se lance quand on pousse sur la branche "apk", ou à la main depuis l'onglet Actions.
 # N'affecte PAS le site publié : le déploiement GitHub Pages reste sur la branche main.
@@ -10,6 +10,13 @@ on:
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
+
+# Changer ota-n1 en ota-n2 quand on ajoute un module Android ou une autorisation (il faut alors une nouvelle APK).
+env:
+  OTA_CHANNEL: ota-n1
 
 jobs:
   apk:
@@ -45,6 +52,7 @@ jobs:
       - name: Installer Capacitor et les modules Android
         run: |
           npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7 @capacitor/network@7
+          npm install --no-audit --no-fund @capgo/capacitor-updater@lts-v7
           npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
           npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
           echo "--- Modules Capacitor installés ---"
@@ -58,8 +66,12 @@ jobs:
           echo "Fichiers du kit présents."
 
       - name: Construire l'application web
-        run: npm run build
+        run: |
+          export VITE_BUNDLE_VERSION="$GITHUB_RUN_NUMBER" VITE_OTA_CHANNEL="$OTA_CHANNEL"
+          npm run build
         env:
+          # Mise à jour à distance. Pour le Play Store : mettre '0'.
+          VITE_OTA: '1'
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
@@ -70,7 +82,8 @@ jobs:
             "appId": "com.memoaacademia.app",
             "appName": "Memoa",
             "webDir": "dist",
-            "android": { "allowMixedContent": false }
+            "android": { "allowMixedContent": false },
+            "plugins": { "CapacitorUpdater": { "autoUpdate": false, "statsUrl": "", "appReadyTimeout": 15000, "resetWhenUpdate": true } }
           }
           JSON
 
@@ -120,4 +133,67 @@ jobs:
               a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher.png")
               a.resize((size, size), Image.LANCZOS).save(f"{d}/ic_launcher_round.png")
               m = Image.open("public/icon-maskable-512.png").convert("RGBA")
-              m.resize((fg, fg),
+              m.resize((fg, fg), Image.LANCZOS).save(f"{d}/ic_launcher_foreground.png")
+          bg = f"{res}/values/ic_launcher_background.xml"
+          if os.path.exists(bg):
+              t = open(bg, encoding="utf-8").read().replace("#FFFFFF", "#0B1513").replace("#ffffff", "#0B1513")
+              open(bg, "w", encoding="utf-8").write(t)
+          print("logo ok")
+          PY
+
+      - name: Copier l'application dans le projet Android
+        run: npx cap sync android
+
+      # Chaque construction reçoit un numéro de version plus grand que la précédente.
+      - name: Numéro de version
+        run: |
+          sed -i "s/versionCode 1$/versionCode $GITHUB_RUN_NUMBER/" android/app/build.gradle
+          grep -n "versionCode $GITHUB_RUN_NUMBER" android/app/build.gradle
+
+      - name: Construire l'APK (release, pas encore signée)
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      # La clé vient des Secrets GitHub. Elle est écrite dans un dossier temporaire puis effacée.
+      - name: Signer l'APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "Un des trois secrets ANDROID_... est manquant."
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/memoa.jks"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out memoa.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs memoa.apk
+
+      - name: Publier l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: memoa-apk-signee
+          path: memoa.apk
+          if-no-files-found: error
+
+      # Mise à jour à distance : le contenu de dist/ est publié dans une « Release » GitHub que l'application consulte.
+      - name: Publier la mise à jour à distance
+        if: github.ref == 'refs/heads/apk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FILE="bundle-$GITHUB_RUN_NUMBER.zip"
+          (cd dist && zip -qr "../$FILE" .)
+          ls -lh "$FILE"
+          SUM="$(sha256sum "$FILE" | cut -d ' ' -f 1)"
+          printf '{"version": %s, "file": "%s", "checksum": "%s"}\n' "$GITHUB_RUN_NUMBER" "$FILE" "$SUM" > version.json
+          cat version.json
+          gh release view "$OTA_CHANNEL" >/dev/null 2>&1 || gh release create "$OTA_CHANNEL" --prerelease --target "$GITHUB_SHA" --title "Mises à jour à distance ($OTA_CHANNEL)" --notes "Utilisé par l'application Android. Ne pas supprimer."
+          gh release upload "$OTA_CHANNEL" "$FILE" --clobber
+          gh release upload "$OTA_CHANNEL" version.json --clobber
