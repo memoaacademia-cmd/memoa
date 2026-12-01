@@ -1,4 +1,4 @@
-name: Construire l'APK Android (test)
+name: Construire l'APK Android (signée)
 
 # Se lance quand on pousse sur la branche "apk", ou à la main depuis l'onglet Actions.
 # N'affecte PAS le site publié : le déploiement GitHub Pages reste sur la branche main.
@@ -131,13 +131,39 @@ jobs:
       - name: Copier l'application dans le projet Android
         run: npx cap sync android
 
-      - name: Construire l'APK de test
+      # Chaque construction reçoit un numéro de version plus grand que la précédente.
+      - name: Numéro de version
+        run: |
+          sed -i "s/versionCode 1$/versionCode $GITHUB_RUN_NUMBER/" android/app/build.gradle
+          grep -n "versionCode $GITHUB_RUN_NUMBER" android/app/build.gradle
+
+      - name: Construire l'APK (release, pas encore signée)
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
+
+      # La clé vient des Secrets GitHub. Elle est écrite dans un dossier temporaire puis effacée.
+      - name: Signer l'APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "Un des trois secrets ANDROID_... est manquant."
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/memoa.jks"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out memoa.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs memoa.apk
 
       - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:
-          name: memoa-apk-test
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: memoa-apk-signee
+          path: memoa.apk
           if-no-files-found: error
