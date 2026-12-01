@@ -288,6 +288,18 @@ async function checkUpdate(updater: UpdaterPlugin): Promise<void> {
   localStorage.setItem(OTA_TRIED, String(version))
 }
 
+// Petit message affiché une seule fois quand une nouvelle version des écrans est en place.
+function announceVersion(): void {
+  const v = String(import.meta.env.VITE_BUNDLE_VERSION ?? '')
+  if (!v || localStorage.getItem('memoa-ota-seen') === v) return
+  localStorage.setItem('memoa-ota-seen', v)
+  const el = document.createElement('div')
+  el.textContent = `Memoa est à jour (version ${v})`
+  el.style.cssText = 'position:fixed;left:16px;right:16px;bottom:96px;z-index:99999;padding:12px;border-radius:12px;background:#0B1513;color:#fff;text-align:center;font-size:14px;pointer-events:none'
+  document.body.appendChild(el)
+  window.setTimeout(() => el.remove(), 6000)
+}
+
 function installUpdates(): void {
   if (import.meta.env.VITE_OTA !== '1') return
   const updater = plugin<UpdaterPlugin>('CapacitorUpdater')
@@ -296,7 +308,7 @@ function installUpdates(): void {
   window.setTimeout(() => {
     if (!document.getElementById('root')?.childElementCount) return
     void updater.notifyAppReady()
-      .then(() => checkUpdate(updater))
+      .then(() => { announceVersion(); return checkUpdate(updater) })
       .catch(() => { /* pas de réseau ou téléchargement coupé : on réessaiera au prochain démarrage */ })
   }, 1500)
 }
