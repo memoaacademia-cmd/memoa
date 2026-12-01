@@ -6,6 +6,7 @@ import { toAiText } from './blocks'
 import { splitText } from './splitnotes'
 import { isConfigured, supabase } from './supabase'
 import { shrinkImage } from './image'
+import { isNative, nativeGoogleSignIn } from './native'
 import { reportError, track } from './track'
 import type { AiTask, Conversation, Course, LibAuthor, LibDoc, LibSocial, Message, Note, Payment, Profile } from './types'
 
@@ -172,6 +173,7 @@ export async function savePhone(userId: string, phone: string): Promise<void> {
 }
 
 export async function signInWithGoogle(): Promise<void> {
+  if (isNative()) return nativeGoogleSignIn(sb()) // APK : Google s'ouvre dans le navigateur du téléphone
   const { error } = await sb().auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo: window.location.origin + window.location.pathname }
