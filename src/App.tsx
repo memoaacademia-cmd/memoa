@@ -18,6 +18,7 @@ import { Me, Premium, Settings } from './pages/Me'
 import { About, Feedback, Help, Privacy, Terms } from './pages/Info'
 import Tours from './pages/Tours'
 import Partner from './pages/Partner'
+import LlmTest from './pages/LlmTest'
 import { AuthProvider, useAuth } from './lib/auth'
 import { OutboxSync } from './components/OfflineSave'
 import AutoCards from './components/AutoCards'
@@ -135,6 +136,7 @@ export default function App() {
             <Route path="/mot-de-passe-oublie" element={<ForgotPassword />} />
             <Route path="/confirmation" element={<ConfirmationRoute />} />
           </Route>
+          <Route path="/test-ia" element={<div className="shell"><LlmTest /></div>} />
           <Route path="/installer" element={<div className="shell"><Install /></div>} />
           <Route path="/legal/confidentialite" element={<div className="shell"><Privacy /></div>} />
           <Route path="/legal/conditions" element={<div className="shell"><Terms /></div>} />
