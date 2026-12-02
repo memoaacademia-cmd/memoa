@@ -32,7 +32,9 @@ export const CONSENT_VERSION = '1'
 const DAY = 86_400_000
 const KEY = 'memoa-localai'
 const MAX_CONTEXT = 1500 // caractères de notes donnés au modèle (son contexte est court)
-const ANSWER_TIMEOUT = 120_000
+const ANSWER_TIMEOUT = 120_000 // attente du premier mot
+const IDLE_END = 8_000 // le plugin n'envoie pas toujours « aiFinished » : réponse finie si plus aucun texte pendant 8 s
+const MAX_TOTAL = 240_000 // durée maximale d'une réponse
 
 /* ----------------------------- Plugin natif ----------------------------- */
 
@@ -402,7 +404,7 @@ export function findPassages(question: string, notes: { title: string; text: str
 /* ----------------------------- Poser une question ----------------------------- */
 
 let listening: Promise<void> | null = null
-let current: { buf: string; done: (t: string) => void } | null = null
+let current: { buf: string; done: (t: string) => void; touch: () => void } | null = null
 let queue: Promise<unknown> = Promise.resolve()
 
 function ensureListeners(): Promise<void> {
@@ -410,7 +412,7 @@ function ensureListeners(): Promise<void> {
   if (!p) return Promise.reject(new Error('L’IA hors ligne n’est pas disponible.'))
   if (!listening) {
     listening = (async () => {
-      await p.addListener('textFromAi', (e) => { if (current && typeof e.text === 'string') current.buf += e.text })
+      await p.addListener('textFromAi', (e) => { if (current && typeof e.text === 'string') { current.buf += e.text; current.touch() } })
       await p.addListener('aiFinished', () => { const c = current; if (c) { current = null; c.done(c.buf) } })
     })().catch((e) => { listening = null; throw e })
   }
@@ -443,9 +445,16 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     const chatId = c?.id ?? c?.chatId
     if (!chatId) throw new Error('Impossible de démarrer la discussion avec l’IA du téléphone.')
     const text = await new Promise<string>((resolve, reject) => {
-      const t = window.setTimeout(() => { current = null; reject(new Error('L’IA du téléphone met trop de temps à répondre. Réessaie.')) }, ANSWER_TIMEOUT)
-      current = { buf: '', done: (x) => { window.clearTimeout(t); resolve(x) } }
-      p.sendMessage({ chatId, message }).catch((e: unknown) => { window.clearTimeout(t); current = null; reject(e instanceof Error ? e : new Error('Échec de l’IA du téléphone.')) })
+      let first = 0, idle = 0, cap = 0
+      const clear = () => { window.clearTimeout(first); window.clearTimeout(idle); window.clearTimeout(cap) }
+      const me = { buf: '', done: (_t: string) => { /* remplacé ci-dessous */ }, touch: () => { /* remplacé ci-dessous */ } }
+      const end = () => { clear(); if (current === me) current = null; resolve(me.buf) }
+      me.done = () => end()
+      me.touch = () => { window.clearTimeout(first); window.clearTimeout(idle); idle = window.setTimeout(end, IDLE_END) }
+      first = window.setTimeout(() => { clear(); if (current === me) current = null; reject(new Error(`L’IA du téléphone n’a renvoyé aucun mot en ${ANSWER_TIMEOUT / 1000} secondes. Réessaie.`)) }, ANSWER_TIMEOUT)
+      cap = window.setTimeout(end, MAX_TOTAL)
+      current = me
+      p.sendMessage({ chatId, message }).catch((e: unknown) => { clear(); if (current === me) current = null; reject(e instanceof Error ? e : new Error('Échec de l’IA du téléphone.')) })
     })
     let out = text.trim()
     if (!out) throw new Error('L’IA du téléphone n’a rien répondu. Réessaie.')
