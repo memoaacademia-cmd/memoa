@@ -18,6 +18,7 @@ import { currentStreak } from '../lib/streak'
 import { plaqueFor } from '../lib/plaque'
 import type { LibAuthor } from '../lib/types'
 import { track } from '../lib/track'
+import { isLocalAiSupported } from '../lib/localai'
 
 
 /* Carte Premium du profil : une seule carte, dont le contenu suit l'état réel du compte. */
@@ -159,6 +160,8 @@ export function Settings() {
   const [theme, setTheme] = usePref('theme', 'light')
   const [pushOn, setPushOn] = useState(false)
   const [pushMsg, setPushMsg] = useState<string | null>(null)
+  // IA hors ligne : visible pour tous les étudiants de l'APK Android (les non-Premium voient la carte Premium en cliquant).
+  const offlineAi = isLocalAiSupported()
 
   useEffect(() => {
     // On répare d'abord un abonnement perdu, puis on affiche l'état réel. Si l'étudiant avait activé les notifications ici
@@ -249,6 +252,12 @@ export function Settings() {
         {NOTIFICATIONS_ENABLED && VAPID_PUBLIC_KEY && <SwitchRow label="Notifications" sub="« Le savais-tu ? », brouillons, cartes de révision" on={pushOn} set={(v) => void togglePush(v)} />}
       </RowGroup>
       {pushMsg && <div className="notice" role="alert">{pushMsg}</div>}
+
+      {offlineAi && (
+        <RowGroup label="IA hors ligne">
+          <Row icon="bolt" title="IA hors ligne" sub="Garde Memo avec toi même sans internet" to="/ia-hors-ligne" />
+        </RowGroup>
+      )}
 
       <RowGroup label="Partager">
         <Row icon="upload" title="Partager Memoa" onClick={() => void share()} chevron={false} />

@@ -1,0 +1,335 @@
+// IA hors ligne (APK Android seulement) : un petit modèle tourne DANS le téléphone, sans connexion.
+// Sur le site web et sur iPhone, rien de ce fichier ne s'active : isLocalAiSupported() est faux.
+//
+// Ce que ce fichier NE fait PAS (il faut un plan écrit validé avant de toucher à Supabase) :
+//  - pas d'interrupteur à distance (général ou par étudiant) : voir remoteFlags(), qui est pour l'instant toujours « autorisé » ;
+//  - pas de jeton signé par le serveur : la marge de 4 jours est contrôlée sur le téléphone (horloge, dernier abonnement vu).
+//    Un utilisateur averti peut la contourner : à faire auditer avant le lancement.
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import { getSubscription } from './api'
+import { OFFLINE_AI_FOR_TRIAL } from './features'
+import { TRIAL_DAYS, compute as computePlan } from './plan'
+import { toAiText } from './blocks'
+import { isOnline } from './online'
+import { isActive } from './subscription'
+import type { Note } from './types'
+
+/* ----------------------------- Réglages ----------------------------- */
+
+/** Le modèle. Pour l'instant hébergé sur le dépôt Hugging Face de test d'Alexandre (à remplacer par un dépôt stable et un manifeste). */
+export const MODEL = {
+  file: 'gemma3-1b-it-int4.task',
+  url: 'https://huggingface.co/itsalex17/memoa-llm-test/resolve/main/gemma3-1b-it-int4.task',
+  bytes: 554_661_243,
+  label: '555 Mo',
+  freeNeeded: '1,5 Go'
+}
+/** Nombre de jours d'utilisation hors ligne d'affilée. Renouvelé à chaque reconnexion. */
+export const OFFLINE_DAYS = 4
+/** À augmenter si le texte de l'écran d'information change : l'étudiant doit alors confirmer de nouveau. */
+export const CONSENT_VERSION = '1'
+
+const DAY = 86_400_000
+const KEY = 'memoa-localai'
+const MAX_CONTEXT = 1500 // caractères de notes donnés au modèle (son contexte est court)
+const ANSWER_TIMEOUT = 120_000
+
+/* ----------------------------- Plugin natif ----------------------------- */
+
+interface LlmPlugin {
+  getReadiness(): Promise<{ readiness: string }>
+  setModel(o: { path: string; modelType?: string; maxTokens?: number; topk?: number; temperature?: number }): Promise<void>
+  downloadModel(o: { url: string; filename?: string }): Promise<{ path: string }>
+  createChat(): Promise<{ id?: string; chatId?: string }>
+  sendMessage(o: { chatId: string; message: string }): Promise<unknown>
+  addListener(event: string, cb: (e: { text?: string; progress?: number }) => void): Promise<{ remove: () => unknown }>
+}
+interface NetworkPlugin { getStatus(): Promise<{ connected: boolean; connectionType?: string }> }
+interface FsPlugin {
+  deleteFile(o: { path: string }): Promise<void>
+  stat(o: { path: string }): Promise<{ size: number }>
+}
+
+/** Vrai seulement dans l'APK Android. */
+export function isLocalAiSupported(): boolean {
+  try { return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android' } catch { return false }
+}
+
+const cache: Record<string, unknown> = {}
+// IMPORTANT : ne jamais « await » ni renvoyer d'une fonction async l'objet d'un plugin Capacitor : l'attente ne finirait jamais.
+function plugin<T>(name: string): T | null {
+  if (!isLocalAiSupported()) return null
+  if (!(name in cache)) { try { cache[name] = registerPlugin<T>(name) } catch { cache[name] = null } }
+  return (cache[name] as T | null) ?? null
+}
+const llm = () => plugin<LlmPlugin>('CapgoLLM')
+
+/* ----------------------------- État sur le téléphone ----------------------------- */
+
+interface Saved {
+  u: string
+  consent?: { v: string; at: number }
+  model?: { path: string; at: number }
+  /** Dernière fois où l'abonnement a été vu actif, avec une connexion. */
+  stamp?: { at: number; subExp: string }
+  /** Heure la plus récente vue : sert à repérer une horloge reculée. */
+  maxSeen?: number
+}
+function read(uid: string): Saved {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || 'null') as Saved | null
+    if (s && s.u === uid) return s
+  } catch { /* données illisibles : on repart de zéro */ }
+  return { u: uid }
+}
+function write(s: Saved) { try { localStorage.setItem(KEY, JSON.stringify(s)) } catch { /* stockage plein */ } }
+
+export const hasConsent = (uid: string) => read(uid).consent?.v === CONSENT_VERSION
+export function saveConsent(uid: string) { const s = read(uid); s.consent = { v: CONSENT_VERSION, at: Date.now() }; write(s) }
+export const isModelInstalled = (uid: string) => !!read(uid).model?.path
+
+/* ----------------------------- Droit d'utiliser l'IA hors ligne ----------------------------- */
+
+/** Interrupteurs à distance (général / par étudiant). PAS ENCORE BRANCHÉS : demande un plan écrit validé (tables Supabase). */
+function remoteFlags(): { global: boolean; user: boolean } { return { global: true, user: true } }
+
+export interface Gate { ok: boolean; installed: boolean; reason?: string; daysLeft?: number }
+
+/** Peut-on utiliser l'IA du téléphone maintenant ? Contrôle fait sur le téléphone, sans réseau. */
+export function localAiGate(uid: string): Gate {
+  const s = read(uid)
+  const installed = !!s.model?.path
+  if (!isLocalAiSupported() || !installed) return { ok: false, installed }
+  const now = Date.now()
+  if (s.maxSeen && now < s.maxSeen - 10 * 60_000) return { ok: false, installed, reason: 'L’heure de ton téléphone semble avoir été reculée. Reconnecte-toi à internet pour continuer.' }
+  s.maxSeen = Math.max(s.maxSeen ?? 0, now)
+  write(s)
+  if (!hasConsent(uid)) return { ok: false, installed, reason: 'Ouvre « IA hors ligne » dans ton profil pour accepter les conditions.' }
+  const f = remoteFlags()
+  if (!f.global || !f.user) return { ok: false, installed, reason: 'L’IA hors ligne est momentanément indisponible.' }
+  if (!s.stamp) return { ok: false, installed, reason: 'Reconnecte-toi à internet une fois pour réactiver l’IA hors ligne.' }
+  const left = Math.ceil((s.stamp.at + OFFLINE_DAYS * DAY - now) / DAY)
+  if (now - s.stamp.at > OFFLINE_DAYS * DAY) return { ok: false, installed, reason: `Tu es hors ligne depuis plus de ${OFFLINE_DAYS} jours. Reconnecte-toi à internet pour réactiver l’IA hors ligne.` }
+  if (!isActive(s.stamp.subExp, now)) return { ok: false, installed, reason: 'Ton abonnement Premium est terminé : l’IA hors ligne est bloquée. Recharge pour la retrouver.' }
+  return { ok: true, installed, daysLeft: Math.max(1, left) }
+}
+
+/** Droit d'utiliser l'IA hors ligne, vérifié avec le serveur. Renvoie la date de fin du droit (abonnement Premium actif, ou essai gratuit si
+ *  OFFLINE_AI_FOR_TRIAL est allumé dans features.ts), ou null s'il n'y a pas de droit. Lève une erreur si on ne peut pas vérifier. */
+async function accessUntil(uid: string): Promise<string | null> {
+  const sub = await getSubscription(uid)
+  if (sub && isActive(sub.expires_at)) return sub.expires_at
+  if (OFFLINE_AI_FOR_TRIAL) {
+    const p = await computePlan(uid)
+    if (p.state === 'trial') return p.trial?.started && p.trial.endsAt ? p.trial.endsAt : new Date(Date.now() + TRIAL_DAYS * DAY).toISOString()
+  }
+  return null
+}
+
+/** À appeler quand le téléphone a du réseau : renouvelle la marge de 4 jours si le droit est actif. Retourne true/false, ou null si on n'a pas pu vérifier. */
+export async function renewLocalAi(uid: string): Promise<boolean | null> {
+  if (!isLocalAiSupported() || !isOnline()) return null
+  const s = read(uid)
+  if (!s.model?.path) return null // rien d'installé : pas de requête inutile
+  try {
+    const until = await accessUntil(uid)
+    const cur = read(uid)
+    if (until) {
+      cur.stamp = { at: Date.now(), subExp: until }
+      cur.maxSeen = Math.max(cur.maxSeen ?? 0, Date.now())
+      write(cur)
+      return true
+    }
+    delete cur.stamp
+    write(cur)
+    return false
+  } catch { return null }
+}
+
+/** A-t-il le droit (Premium, ou essai si autorisé) ? Vérifié avec le serveur, avant le téléchargement. null = impossible à vérifier. */
+export async function checkPremium(uid: string): Promise<boolean | null> {
+  if (!isOnline()) return null
+  try { return !!(await accessUntil(uid)) } catch { return null }
+}
+
+/* ----------------------------- Connexion ----------------------------- */
+
+export type Net = 'wifi' | 'cellular' | 'none' | 'unknown'
+export async function networkKind(): Promise<Net> {
+  const n = plugin<NetworkPlugin>('Network')
+  if (!n) return isOnline() ? 'unknown' : 'none'
+  try {
+    const st = await n.getStatus()
+    if (!st.connected) return 'none'
+    return st.connectionType === 'wifi' ? 'wifi' : st.connectionType === 'cellular' ? 'cellular' : 'unknown'
+  } catch { return isOnline() ? 'unknown' : 'none' }
+}
+
+/* ----------------------------- Téléchargement et chargement du modèle ----------------------------- */
+
+let loadedPath = ''
+let loading: Promise<void> | null = null
+
+/** Télécharge le modèle (une seule fois). onProgress reçoit un pourcentage de 0 à 100. */
+export async function downloadLocalModel(uid: string, onProgress: (pct: number) => void): Promise<void> {
+  const p = llm()
+  if (!p) throw new Error('L’IA hors ligne n’est disponible que dans l’application Android.')
+  let handle: { remove: () => unknown } | null = null
+  try {
+    handle = await p.addListener('downloadProgress', (e) => { if (typeof e.progress === 'number') onProgress(Math.max(0, Math.min(100, Math.round(e.progress)))) })
+    const r = await p.downloadModel({ url: MODEL.url, filename: MODEL.file })
+    if (!r || typeof r.path !== 'string' || !r.path) throw new Error('Le téléchargement n’a pas donné de fichier.')
+    // Contrôle de taille quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
+    const fs = plugin<FsPlugin>('Filesystem')
+    if (fs) {
+      try {
+        const st = await fs.stat({ path: r.path.startsWith('file://') ? r.path : 'file://' + r.path })
+        if (typeof st.size === 'number' && st.size < MODEL.bytes * 0.98) throw new Error('INCOMPLET')
+      } catch (e) {
+        if (e instanceof Error && e.message === 'INCOMPLET') throw new Error('Le téléchargement est incomplet. Réessaie, de préférence en Wi-Fi.')
+        /* contrôle impossible sur ce téléphone : on fait confiance au téléchargement */
+      }
+    }
+    const s = read(uid)
+    s.model = { path: r.path, at: Date.now() }
+    write(s)
+    loadedPath = ''
+  } finally {
+    try { await handle?.remove() } catch { /* rien */ }
+  }
+}
+
+/** Charge le modèle en mémoire (environ 20 à 30 secondes la première fois après le lancement de l'app). */
+export function loadLocalModel(uid: string): Promise<void> {
+  const p = llm()
+  const path = read(uid).model?.path
+  if (!p || !path) return Promise.reject(new Error('L’IA hors ligne n’est pas installée.'))
+  if (loadedPath === path) return Promise.resolve()
+  if (loading) return loading
+  loading = (async () => {
+    try {
+      await p.setModel({ path, modelType: 'task', maxTokens: 1024, topk: 40, temperature: 0.7 })
+      loadedPath = path
+    } finally { loading = null }
+  })()
+  return loading
+}
+
+/** Supprime le modèle du téléphone pour libérer la place. */
+export async function removeLocalModel(uid: string): Promise<boolean> {
+  const s = read(uid)
+  const path = s.model?.path
+  let deleted = false
+  const fs = plugin<FsPlugin>('Filesystem')
+  if (fs && path) {
+    try { await fs.deleteFile({ path: path.startsWith('file://') ? path : 'file://' + path }); deleted = true } catch { deleted = false }
+  }
+  if (deleted || !path) { delete s.model; write(s); loadedPath = '' }
+  return deleted || !path
+}
+
+/* ----------------------------- Notes du téléphone ----------------------------- */
+
+const NOTES_PREFIX = 'memoa-offline:notes:' // copie locale des notes déjà ouvertes avec une connexion (voir api.ts)
+
+function cachedNotes(courseId: string | null): { title: string; text: string }[] {
+  const out: { title: string; text: string }[] = []
+  const take = (raw: string | null) => {
+    if (!raw) return
+    try {
+      for (const n of JSON.parse(raw) as Note[]) {
+        const text = toAiText(n.content ?? '').trim()
+        if (text) out.push({ title: n.title || 'Note', text })
+      }
+    } catch { /* copie illisible : ignorée */ }
+  }
+  try {
+    if (courseId) take(localStorage.getItem(NOTES_PREFIX + courseId))
+    else Object.keys(localStorage).filter((k) => k.startsWith(NOTES_PREFIX)).forEach((k) => take(localStorage.getItem(k)))
+  } catch { /* stockage indisponible */ }
+  return out
+}
+
+const STOP = new Set('les des une un la le de du et en au aux que qui quoi est sont ce ces cet cette dans pour par sur avec sans plus pas comment quel quelle quels quelles ou où donne moi mon ton ses mes tes fais peux peut etre être avoir fait'.split(' '))
+const clean = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+
+/** Retrouve les passages des notes qui ressemblent à la question (mots en commun). score = 0 : rien ne correspond. */
+export function findPassages(question: string, notes: { title: string; text: string }[]): { text: string; score: number; titles: string[] } {
+  const terms = [...new Set(clean(question).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !STOP.has(w)))]
+  const chunks: { title: string; text: string; score: number }[] = []
+  for (const n of notes) {
+    const paras = n.text.split(/\n{1,}/).map((x) => x.trim()).filter(Boolean)
+    let buf = ''
+    const flush = () => { if (buf) { chunks.push({ title: n.title, text: buf, score: 0 }); buf = '' } }
+    for (const p of paras) { if ((buf + ' ' + p).length > 450) flush(); buf = buf ? buf + '\n' + p : p }
+    flush()
+  }
+  for (const c of chunks) {
+    const low = clean(c.title + ' ' + c.text)
+    c.score = terms.reduce((a, t) => a + (low.includes(t) ? 1 : 0), 0)
+  }
+  const best = chunks.filter((c) => c.score > 0).sort((a, b) => b.score - a.score)
+  const chosen = best.length ? best : []
+  let text = ''
+  const titles: string[] = []
+  for (const c of chosen) {
+    if ((text + c.text).length > MAX_CONTEXT) break
+    text += (text ? '\n---\n' : '') + c.text
+    if (!titles.includes(c.title)) titles.push(c.title)
+  }
+  return { text, score: chosen.length ? chosen[0].score : 0, titles }
+}
+
+/* ----------------------------- Poser une question ----------------------------- */
+
+let listening: Promise<void> | null = null
+let current: { buf: string; done: (t: string) => void } | null = null
+let queue: Promise<unknown> = Promise.resolve()
+
+function ensureListeners(): Promise<void> {
+  const p = llm()
+  if (!p) return Promise.reject(new Error('L’IA hors ligne n’est pas disponible.'))
+  if (!listening) {
+    listening = (async () => {
+      await p.addListener('textFromAi', (e) => { if (current && typeof e.text === 'string') current.buf += e.text })
+      await p.addListener('aiFinished', () => { const c = current; if (c) { current = null; c.done(c.buf) } })
+    })().catch((e) => { listening = null; throw e })
+  }
+  return listening
+}
+
+const OUTSIDE = 'Hors de tes notes : '
+
+/** Répond à une question avec le modèle du téléphone, à partir des notes déjà ouvertes. Une question à la fois. */
+export function answerLocally(uid: string, question: string, courseId: string | null): Promise<{ text: string; outside: boolean }> {
+  const job = queue.then(async () => {
+    const g = localAiGate(uid)
+    if (!g.ok) throw new Error(g.reason || 'L’IA hors ligne n’est pas disponible.')
+    const p = llm()
+    if (!p) throw new Error('L’IA hors ligne n’est pas disponible.')
+    const notes = cachedNotes(courseId)
+    const found = findPassages(question, notes)
+    const outside = found.score === 0
+    await loadLocalModel(uid)
+    await ensureListeners()
+    const rules = outside
+      ? 'Aucune de ses notes ne parle de ce sujet. Réponds quand même avec tes connaissances générales, en quelques phrases, et commence ta réponse par « Hors de tes notes : ».'
+      : 'Réponds d’abord avec ses NOTES ci-dessous. Si la réponse n’y est pas complètement, complète avec tes connaissances en précisant « Hors de tes notes : » avant cette partie.'
+    const message = `Tu es Memo, l'assistant de révision d'un étudiant. Réponds en français simple, en quelques phrases.\n${rules}\n${found.text ? `\nNOTES :\n${found.text}\n` : ''}\nQUESTION : ${question}`
+    const c = await p.createChat()
+    const chatId = c?.id ?? c?.chatId
+    if (!chatId) throw new Error('Impossible de démarrer la discussion avec l’IA du téléphone.')
+    const text = await new Promise<string>((resolve, reject) => {
+      const t = window.setTimeout(() => { current = null; reject(new Error('L’IA du téléphone met trop de temps à répondre. Réessaie.')) }, ANSWER_TIMEOUT)
+      current = { buf: '', done: (x) => { window.clearTimeout(t); resolve(x) } }
+      p.sendMessage({ chatId, message }).catch((e: unknown) => { window.clearTimeout(t); current = null; reject(e instanceof Error ? e : new Error('Échec de l’IA du téléphone.')) })
+    })
+    let out = text.trim()
+    if (!out) throw new Error('L’IA du téléphone n’a rien répondu. Réessaie.')
+    // Le petit modèle oublie parfois la mention : on l'impose quand aucune note ne correspond.
+    if (outside && !/^hors de tes notes/i.test(out)) out = OUTSIDE + out
+    return { text: out, outside }
+  })
+  queue = job.catch(() => undefined)
+  return job
+}

@@ -16,6 +16,8 @@ import { extractPdfText } from '../lib/pdfimport'
 import { canDictate, canSpeak, dictationMessage, speak, startDictation, stopSpeaking, useVoice, type Dictation } from '../lib/speech'
 import type { Message } from '../lib/types'
 import { IMAGE_GENERATION_ENABLED, WEB_SEARCH_ENABLED } from '../lib/features'
+import { answerLocally, isLocalAiSupported, isModelInstalled, localAiGate } from '../lib/localai'
+import { isOnline } from '../lib/online'
 
 const SUGGESTIONS = ['Résume ce cours', 'Donne-moi des exemples', 'Fais-moi un quiz de 5 questions']
 
@@ -247,6 +249,19 @@ export default function Assistant() {
     // Interrupteur éteint : Memo dit tout de suite qu'il ne crée pas d'images, sans appeler le serveur (rien n'est consommé).
     if (!joined && !wasEditing && isImageRequest(prompt)) {
       setMessages([...base, { ...userMsg, local: true }, { id: 'a' + Date.now(), role: 'assistant', local: true, created_at: '', content: IMAGE_NO }])
+      return
+    }
+    // IA hors ligne (APK Android) : sans connexion, et seulement pour une simple question (ni fichier joint, ni message modifié),
+    // la réponse vient du modèle du téléphone. Ces messages ne sont pas enregistrés sur le serveur (local: true).
+    if (user && !isOnline() && !joined && !wasEditing && isLocalAiSupported() && isModelInstalled(user.id)) {
+      setMessages([...base, { ...userMsg, local: true }])
+      setThinking(true)
+      const g = localAiGate(user.id)
+      const loc = g.ok ? await run(() => answerLocally(user.id, prompt, courseId || null)) : undefined
+      if (gen !== chatRun.gen) return
+      setThinking(false)
+      if (!g.ok) { setError(g.reason ?? 'L’IA hors ligne n’est pas disponible pour le moment.'); return }
+      if (loc) setMessages((m) => [...m, { id: 'a' + Date.now(), role: 'assistant', local: true, content: loc.text, created_at: '' }])
       return
     }
     setMessages([...base, userMsg])
