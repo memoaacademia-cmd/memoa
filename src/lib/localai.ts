@@ -420,6 +420,7 @@ function ensureListeners(): Promise<void> {
 }
 
 const OUTSIDE = 'Hors de tes notes : '
+const FREE_HINT = '\n\nChoisis un cours avec l’icône livre, en bas : je m’appuierai sur tes notes, je serai plus rapide et plus précis. On peut aussi continuer avec une révision de tes cours.'
 
 /** Répond à une question avec le modèle du téléphone, à partir des notes déjà ouvertes. Une question à la fois. */
 export function answerLocally(uid: string, question: string, courseId: string | null, attachment?: string): Promise<{ text: string; outside: boolean; truncated: boolean }> {
@@ -430,13 +431,17 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     if (!p) throw new Error('L’IA hors ligne n’est pas disponible.')
     // Photo ou document joint (déjà lu sur le téléphone) : il sert de base à la réponse, à la place des notes. Le contexte du petit modèle est court.
     const att = attachment?.trim() || ''
-    const found = att ? { text: att.slice(0, MAX_CONTEXT), score: 1, titles: [] as string[] } : findPassages(question, cachedNotes(courseId))
+    // Aucun cours choisi et rien de joint : discussion libre, sans fouiller les notes (le modèle répond plus vite et ne mélange pas les cours).
+    const free = !att && !courseId
+    const found = att ? { text: att.slice(0, MAX_CONTEXT), score: 1, titles: [] as string[] } : free ? { text: '', score: 0, titles: [] as string[] } : findPassages(question, cachedNotes(courseId))
     const truncated = att.length > MAX_CONTEXT
-    const outside = found.score === 0
+    const outside = found.score === 0 && !free
     await loadLocalModel(uid)
     await ensureListeners()
     const rules = att
       ? 'L’étudiant a joint une photo ou un document : son TEXTE est ci-dessous. Réponds d’abord avec ce TEXTE. Si la réponse n’y est pas complètement, complète avec tes connaissances en précisant « Hors de tes notes : » avant cette partie.'
+      : free
+      ? 'Réponds simplement et gentiment à sa question avec tes connaissances, en quelques phrases. Ne parle pas de ses notes.'
       : outside
       ? 'Aucune de ses notes ne parle de ce sujet. Réponds quand même avec tes connaissances générales, en quelques phrases, et commence ta réponse par « Hors de tes notes : ».'
       : 'Réponds d’abord avec ses NOTES ci-dessous. Si la réponse n’y est pas complètement, complète avec tes connaissances en précisant « Hors de tes notes : » avant cette partie.'
@@ -460,6 +465,7 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     if (!out) throw new Error('L’IA du téléphone n’a rien répondu. Réessaie.')
     // Le petit modèle oublie parfois la mention : on l'impose quand aucune note ne correspond.
     if (outside && !/^hors de tes notes/i.test(out)) out = OUTSIDE + out
+    if (free) out += FREE_HINT
     return { text: out, outside, truncated }
   })
   queue = job.catch(() => undefined)
