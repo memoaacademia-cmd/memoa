@@ -18,7 +18,6 @@ import { Me, Premium, Settings } from './pages/Me'
 import { About, Feedback, Help, Privacy, Terms } from './pages/Info'
 import Tours from './pages/Tours'
 import Partner from './pages/Partner'
-import LlmTest from './pages/LlmTest'
 import { AuthProvider, useAuth } from './lib/auth'
 import { OutboxSync } from './components/OfflineSave'
 import AutoCards from './components/AutoCards'
@@ -108,18 +107,6 @@ function Guard({ need }: { need: 'public' | 'auth' | 'onboarded' }) {
   )
 }
 
-/** BOUTON DE TEST (branche llm-test seulement) : ouvre l'écran d'essai de l'IA hors ligne. */
-function TestIaLink() {
-  return (
-    <a
-      href="#/test-ia"
-      style={{ position: 'fixed', left: 8, bottom: 90, zIndex: 50, padding: '8px 12px', borderRadius: 20, background: '#c0392b', color: '#ffffff', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}
-    >
-      Test IA
-    </a>
-  )
-}
-
 function ConfirmationRoute() {
   const loc = useLocation()
   return <Confirmation email={(loc.state as { email?: string } | null)?.email ?? ''} />
@@ -138,7 +125,6 @@ export default function App() {
     <AuthProvider>
       <Theme />
       <ConnectionBanner />
-      <TestIaLink />
       <ReferralAttach />
       <ReferralGate>
       <HashRouter>
@@ -149,7 +135,6 @@ export default function App() {
             <Route path="/mot-de-passe-oublie" element={<ForgotPassword />} />
             <Route path="/confirmation" element={<ConfirmationRoute />} />
           </Route>
-          <Route path="/test-ia" element={<div className="shell"><LlmTest /></div>} />
           <Route path="/installer" element={<div className="shell"><Install /></div>} />
           <Route path="/legal/confidentialite" element={<div className="shell"><Privacy /></div>} />
           <Route path="/legal/conditions" element={<div className="shell"><Terms /></div>} />
