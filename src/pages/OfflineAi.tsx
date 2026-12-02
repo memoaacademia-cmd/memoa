@@ -1,12 +1,12 @@
 // Écran « IA hors ligne » (APK Android seulement) : information, confirmation, téléchargement en un bouton, état.
 // Sur le site web et sur iPhone, l'écran explique simplement que la fonction est réservée à l'application Android.
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { ErrorBox, Icon, PageHead, PillButton, Spinner } from '../components/ui'
 import { useAuth } from '../lib/auth'
 import {
-  CONSENT_VERSION, MODEL, OFFLINE_DAYS, checkPremium, downloadLocalModel, hasConsent, isLocalAiSupported, isModelInstalled,
-  loadLocalModel, localAiGate, networkKind, removeLocalModel, renewLocalAi, saveConsent, type Net
+  CONSENT_VERSION, MODEL, OFFLINE_DAYS, checkPremium, clearInstallError, getInstall, hasConsent, isLocalAiSupported, isModelInstalled,
+  loadLocalModel, localAiGate, networkKind, removeLocalModel, renewLocalAi, saveConsent, startInstall, subscribeInstall, type Net
 } from '../lib/localai'
 
 type Phase = 'idle' | 'checking' | 'downloading' | 'loading' | 'removing'
@@ -29,7 +29,7 @@ export default function OfflineAi() {
   const uid = user?.id ?? ''
   const [tick, setTick] = useState(0) // relit l'état du téléphone après chaque action
   const [phase, setPhase] = useState<Phase>('idle')
-  const [pct, setPct] = useState(0)
+  const dl = useSyncExternalStore(subscribeInstall, getInstall) // téléchargement en tâche de fond : il continue même si on quitte cet écran
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [agree, setAgree] = useState(false)
@@ -38,6 +38,10 @@ export default function OfflineAi() {
   const [premium, setPremium] = useState<boolean | null | undefined>(undefined) // undefined = pas encore vérifié
   const [confirmDel, setConfirmDel] = useState(false)
 
+  const mine = dl.uid === uid
+  const running = mine && (dl.phase === 'downloading' || dl.phase === 'loading')
+  const shownError = error ?? (mine && dl.phase === 'error' ? dl.error : null)
+  const shownNote = note ?? (mine && dl.phase === 'done' ? 'Prête ! Pose tes questions dans le chat : sans internet, Memo utilisera automatiquement l’IA de ton téléphone.' : null)
   const supported = isLocalAiSupported()
   const installed = !!uid && isModelInstalled(uid)
   const consented = !!uid && hasConsent(uid)
@@ -60,6 +64,26 @@ export default function OfflineAi() {
         <div className="notice" role="status">
           L’IA hors ligne n’existe que dans l’application Android de Memoa. Sur le site et sur iPhone, Memo répond avec internet comme d’habitude.
         </div>
+      </main>
+    )
+  }
+
+  // Installation en cours (elle continue même si l'étudiant quitte cet écran ou l'appli un moment).
+  if (running) {
+    return (
+      <main className="page" style={{ gap: 18 }}>
+        <PageHead to="/parametres" title="IA hors ligne" />
+        {dl.phase === 'downloading' ? (
+          <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <strong>Téléchargement en cours : {dl.pct} %{dl.attempt > 1 ? ` (essai ${dl.attempt} sur 3)` : ''}</strong>
+            <div className="bar" aria-hidden="true"><i style={{ width: dl.pct + '%' }} /></div>
+            <span style={{ color: 'var(--text-2)', fontSize: 14, lineHeight: 1.45 }}>
+              Tu peux quitter cet écran et continuer à utiliser Memoa : le téléchargement continue et un bandeau affiche l’avancement. Reste en Wi-Fi et garde l’application ouverte ; l’écran reste allumé tant que tu es dessus. Si la connexion coupe, Memoa réessaie tout seul (3 essais).
+            </span>
+          </div>
+        ) : (
+          <Spinner label="Mise en route de l’IA du téléphone (environ 30 secondes)…" />
+        )}
       </main>
     )
   }
@@ -105,16 +129,8 @@ export default function OfflineAi() {
       if (p === null) throw new Error('Impossible de vérifier ton abonnement pour le moment. Réessaie dans un instant.')
       if (!p) throw new Error('L’IA hors ligne est réservée aux abonnés Premium.')
       saveConsent(uid)
-      setTick((t) => t + 1)
-      setPct(0)
-      setPhase('downloading')
-      await downloadLocalModel(uid, setPct)
-      setTick((t) => t + 1)
-      const ok = await renewLocalAi(uid)
-      if (ok === false) throw new Error('Ton abonnement Premium n’est pas actif : l’IA hors ligne ne peut pas être activée.')
-      setPhase('loading')
-      await loadLocalModel(uid)
-      setNote('Prête ! Pose tes questions dans le chat : sans internet, Memo utilisera automatiquement l’IA de ton téléphone.')
+      clearInstallError()
+      void startInstall(uid) // continue en tâche de fond ; l'écran suit l'avancement
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : 'Le téléchargement n’a pas abouti. Réessaie, de préférence en Wi-Fi.')
     } finally {
@@ -181,8 +197,8 @@ export default function OfflineAi() {
         )}
         {phase === 'loading' && <Spinner label="Mise en route de l’IA du téléphone (environ 30 secondes)…" />}
         {phase === 'checking' && <Spinner label="Vérification…" />}
-        <ErrorBox message={error} />
-        {note && <div className="notice" role="status">{note}</div>}
+        <ErrorBox message={shownError} />
+        {shownNote && <div className="notice" role="status">{shownNote}</div>}
 
         {!gate.ok && net !== 'none' && (
           <PillButton onClick={() => void renew()} disabled={busy}>Me reconnecter et réactiver</PillButton>
@@ -233,20 +249,14 @@ export default function OfflineAi() {
         </label>
       )}
 
-      {phase === 'downloading' && (
-        <div role="status" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <span>Téléchargement en cours : {pct} %. Laisse l’application ouverte.</span>
-          <div className="bar" aria-hidden="true"><i style={{ width: pct + '%' }} /></div>
-        </div>
-      )}
       {phase === 'checking' && <Spinner label="Vérification de ta connexion et de ton abonnement…" />}
       {phase === 'loading' && <Spinner label="Mise en route de l’IA du téléphone (environ 30 secondes)…" />}
-      <ErrorBox message={error} />
-      {note && <div className="notice" role="status">{note}</div>}
+      <ErrorBox message={shownError} />
+      {shownNote && <div className="notice" role="status">{shownNote}</div>}
 
       {needDownload ? (
         <PillButton size="lg" onClick={() => void install()} disabled={!agree || busy || (mobile && !dataOk)}>
-          {error ? 'Réessayer' : `Télécharger l’IA hors ligne (${MODEL.label})`}
+          {shownError ? 'Réessayer' : `Télécharger l’IA hors ligne (${MODEL.label})`}
         </PillButton>
       ) : (
         <PillButton size="lg" onClick={confirmAgain} disabled={!agree || busy}>Confirmer</PillButton>

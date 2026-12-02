@@ -46,8 +46,8 @@ interface LlmPlugin {
 }
 interface NetworkPlugin { getStatus(): Promise<{ connected: boolean; connectionType?: string }> }
 interface FsPlugin {
-  deleteFile(o: { path: string }): Promise<void>
-  stat(o: { path: string }): Promise<{ size: number }>
+  deleteFile(o: { path: string; directory?: string }): Promise<void>
+  stat(o: { path: string; directory?: string }): Promise<{ size: number; uri?: string }>
 }
 
 /** Vrai seulement dans l'APK Android. */
@@ -170,14 +170,33 @@ export async function networkKind(): Promise<Net> {
 let loadedPath = ''
 let loading: Promise<void> | null = null
 
+/** Explique la cause précise d'un échec de téléchargement : cause probable en français + message brut du téléphone + pourcentage atteint. */
+function explainDownloadError(e: unknown, pct: number): Error {
+  const raw = (e instanceof Error ? e.message : typeof e === 'string' ? e : (() => { try { return JSON.stringify(e) } catch { return '' } })()) || 'aucun détail'
+  const low = raw.toLowerCase()
+  let cause = 'Cause inconnue.'
+  if (/enospc|no space|space|storage|insufficient|full/.test(low)) cause = 'Pas assez de place libre sur le téléphone (il faut environ ' + MODEL.freeNeeded + ').'
+  else if (/unable to resolve|unknownhost|resolve host|dns/.test(low)) cause = 'Le téléphone ne trouve pas le serveur : connexion coupée ou instable.'
+  else if (/timeout|timed out|sockettimeout/.test(low)) cause = 'La connexion est trop lente ou s’est figée.'
+  else if (/connection reset|connection abort|broken pipe|unexpected end|eof|stream|software caused/.test(low)) cause = 'La connexion a été interrompue en plein téléchargement (Wi-Fi instable, écran éteint ou appli mise en arrière-plan).'
+  else if (/\b(403|401)\b|forbidden|unauthorized/.test(low)) cause = 'Le serveur du modèle refuse l’accès (403/401) : le dépôt n’est peut-être plus public.'
+  else if (/\b404\b|not found/.test(low)) cause = 'Le fichier du modèle est introuvable sur le serveur (404).'
+  else if (/\b(429|5\d\d)\b|too many|unavailable/.test(low)) cause = 'Le serveur du modèle est surchargé ou en panne : réessaie plus tard.'
+  else if (/ssl|certificate|handshake|cleartext/.test(low)) cause = 'Problème de connexion sécurisée (réseau filtré ou date du téléphone fausse).'
+  else if (/permission|denied|eacces|exists|already/.test(low)) cause = 'Le téléphone refuse d’écrire le fichier (fichier déjà présent ou accès refusé).'
+  return new Error(`Téléchargement arrêté à ${pct} %. ${cause} Détail technique : ${raw}`)
+}
+
 /** Télécharge le modèle (une seule fois). onProgress reçoit un pourcentage de 0 à 100. */
 export async function downloadLocalModel(uid: string, onProgress: (pct: number) => void): Promise<void> {
   const p = llm()
   if (!p) throw new Error('L’IA hors ligne n’est disponible que dans l’application Android.')
   let handle: { remove: () => unknown } | null = null
+  let last = 0
   try {
-    handle = await p.addListener('downloadProgress', (e) => { if (typeof e.progress === 'number') onProgress(Math.max(0, Math.min(100, Math.round(e.progress)))) })
-    const r = await p.downloadModel({ url: MODEL.url, filename: MODEL.file })
+    handle = await p.addListener('downloadProgress', (e) => { if (typeof e.progress === 'number') { last = Math.max(0, Math.min(100, Math.round(e.progress))); onProgress(last) } })
+    let r: { path: string }
+    try { r = await p.downloadModel({ url: MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
     if (!r || typeof r.path !== 'string' || !r.path) throw new Error('Le téléchargement n’a pas donné de fichier.')
     // Contrôle de taille quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
     const fs = plugin<FsPlugin>('Filesystem')
@@ -199,6 +218,104 @@ export async function downloadLocalModel(uid: string, onProgress: (pct: number) 
   }
 }
 
+/* ----- Installation en tâche de fond (elle continue si l'étudiant quitte la page) ----- */
+
+export interface Install { uid: string; phase: 'idle' | 'downloading' | 'loading' | 'done' | 'error'; pct: number; attempt: number; error: string | null }
+let inst: Install = { uid: '', phase: 'idle', pct: 0, attempt: 0, error: null }
+let job: Promise<void> | null = null
+const watchers = new Set<() => void>()
+function setInst(p: Partial<Install>) { inst = { ...inst, ...p }; watchers.forEach((f) => f()) }
+/** Pour que l'écran (et le bandeau) affichent l'avancement : compatible avec useSyncExternalStore. */
+export const getInstall = (): Install => inst
+export function subscribeInstall(f: () => void): () => void { watchers.add(f); return () => { watchers.delete(f) } }
+export function clearInstallError() { if (inst.phase === 'error' || inst.phase === 'done') setInst({ phase: 'idle', error: null, pct: 0, attempt: 0 }) }
+
+/** Un modèle complet est déjà sur le téléphone (téléchargement fini mais non enregistré, ou ancien test) : on l'enregistre au lieu de le retélécharger. */
+async function adoptExisting(uid: string): Promise<boolean> {
+  const fs = plugin<FsPlugin>('Filesystem')
+  if (!fs) return false
+  try {
+    const st = await fs.stat({ path: MODEL.file, directory: 'DATA' })
+    if (typeof st.size !== 'number' || st.size < MODEL.bytes * 0.98) return false
+    const uri = typeof st.uri === 'string' && st.uri ? st.uri : ''
+    const path = uri ? uri.replace(/^file:\/\//, '') : ''
+    if (!path) return false
+    const s = read(uid)
+    s.model = { path, at: Date.now() }
+    write(s)
+    loadedPath = ''
+    return true
+  } catch { return false }
+}
+
+const MAX_ATTEMPTS = 3
+const NO_RETRY = /Pas assez de place|refuse l’accès|introuvable sur le serveur/
+
+/** Garde l'écran allumé pendant le téléchargement (Android coupe sinon la connexion). Sans effet si le téléphone ne le permet pas. */
+function keepAwake(): () => void {
+  let lock: { release: () => Promise<void> } | null = null
+  let stopped = false
+  const ask = async () => {
+    try {
+      const wl = (navigator as unknown as { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void> }> } }).wakeLock
+      if (wl && !stopped) lock = await wl.request('screen')
+    } catch { /* non disponible : on continue sans */ }
+  }
+  const onVisible = () => { if (document.visibilityState === 'visible') void ask() }
+  void ask()
+  document.addEventListener('visibilitychange', onVisible)
+  return () => { stopped = true; document.removeEventListener('visibilitychange', onVisible); try { void lock?.release() } catch { /* rien */ } }
+}
+
+/** Efface un fichier resté à moitié après un échec, pour repartir proprement (au mieux : sans erreur si impossible). */
+async function dropPartial(uid: string) {
+  const fs = plugin<FsPlugin>('Filesystem')
+  if (!fs || read(uid).model?.path) return
+  try { await fs.deleteFile({ path: MODEL.file, directory: 'DATA' }) } catch { /* rien à effacer */ }
+}
+
+/** Télécharge puis charge le modèle, avec 3 essais automatiques. Ne s'arrête pas quand l'étudiant change de page : l'écran se contente d'afficher l'état. */
+export function startInstall(uid: string): Promise<void> {
+  if (job) return job
+  setInst({ uid, phase: 'downloading', pct: 0, attempt: 1, error: null })
+  const stopAwake = keepAwake()
+  job = (async () => {
+    try {
+      let lastErr: Error | null = null
+      for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+        setInst({ attempt: n, pct: 0, phase: 'downloading' })
+        try {
+          if (await adoptExisting(uid)) { lastErr = null; break }
+          // Si le plugin reste bloqué à 100 % sans rendre la main, on vérifie le fichier nous-mêmes au bout de 45 s.
+          let at100 = 0
+          const dlp = downloadLocalModel(uid, (p) => { if (p >= 100 && !at100) at100 = Date.now(); setInst({ pct: p }) })
+          dlp.catch(() => undefined)
+          let poll = 0
+          const watch = new Promise<void>((resolve) => {
+            poll = window.setInterval(() => { if (at100 && Date.now() - at100 > 45_000) void adoptExisting(uid).then((ok) => { if (ok) resolve() }) }, 5000)
+          })
+          try { await Promise.race([dlp, watch]) } finally { window.clearInterval(poll) }
+          lastErr = null; break
+        } catch (e) {
+          lastErr = e instanceof Error ? e : new Error('Le téléchargement n’a pas abouti.')
+          await dropPartial(uid)
+          if (NO_RETRY.test(lastErr.message) || n === MAX_ATTEMPTS) break
+          await new Promise((r) => window.setTimeout(r, 3000))
+        }
+      }
+      if (lastErr) throw lastErr
+      const ok = await renewLocalAi(uid)
+      if (ok === false) throw new Error('Ton abonnement Premium n’est pas actif : l’IA hors ligne ne peut pas être activée.')
+      setInst({ phase: 'loading', pct: 100 })
+      await loadLocalModel(uid)
+      setInst({ phase: 'done', pct: 100, error: null })
+    } catch (e) {
+      setInst({ phase: 'error', error: e instanceof Error && e.message ? e.message : 'Le téléchargement n’a pas abouti. Réessaie, de préférence en Wi-Fi.' })
+    } finally { stopAwake(); job = null }
+  })()
+  return job
+}
+
 /** Charge le modèle en mémoire (environ 20 à 30 secondes la première fois après le lancement de l'app). */
 export function loadLocalModel(uid: string): Promise<void> {
   const p = llm()
@@ -208,7 +325,9 @@ export function loadLocalModel(uid: string): Promise<void> {
   if (loading) return loading
   loading = (async () => {
     try {
-      await p.setModel({ path, modelType: 'task', maxTokens: 1024, topk: 40, temperature: 0.7 })
+      let timer = 0
+      const tooLong = new Promise<never>((_, rej) => { timer = window.setTimeout(() => rej(new Error('Le chargement de l’IA du téléphone est trop long (plus de 3 minutes). Ferme complètement Memoa, rouvre-la et réessaie. Si cela continue, le téléphone manque peut-être de mémoire.')), 180_000) })
+      try { await Promise.race([p.setModel({ path, modelType: 'task', maxTokens: 1024, topk: 40, temperature: 0.7 }), tooLong]) } finally { window.clearTimeout(timer) }
       loadedPath = path
     } finally { loading = null }
   })()
@@ -301,21 +420,25 @@ function ensureListeners(): Promise<void> {
 const OUTSIDE = 'Hors de tes notes : '
 
 /** Répond à une question avec le modèle du téléphone, à partir des notes déjà ouvertes. Une question à la fois. */
-export function answerLocally(uid: string, question: string, courseId: string | null): Promise<{ text: string; outside: boolean }> {
+export function answerLocally(uid: string, question: string, courseId: string | null, attachment?: string): Promise<{ text: string; outside: boolean; truncated: boolean }> {
   const job = queue.then(async () => {
     const g = localAiGate(uid)
     if (!g.ok) throw new Error(g.reason || 'L’IA hors ligne n’est pas disponible.')
     const p = llm()
     if (!p) throw new Error('L’IA hors ligne n’est pas disponible.')
-    const notes = cachedNotes(courseId)
-    const found = findPassages(question, notes)
+    // Photo ou document joint (déjà lu sur le téléphone) : il sert de base à la réponse, à la place des notes. Le contexte du petit modèle est court.
+    const att = attachment?.trim() || ''
+    const found = att ? { text: att.slice(0, MAX_CONTEXT), score: 1, titles: [] as string[] } : findPassages(question, cachedNotes(courseId))
+    const truncated = att.length > MAX_CONTEXT
     const outside = found.score === 0
     await loadLocalModel(uid)
     await ensureListeners()
-    const rules = outside
+    const rules = att
+      ? 'L’étudiant a joint une photo ou un document : son TEXTE est ci-dessous. Réponds d’abord avec ce TEXTE. Si la réponse n’y est pas complètement, complète avec tes connaissances en précisant « Hors de tes notes : » avant cette partie.'
+      : outside
       ? 'Aucune de ses notes ne parle de ce sujet. Réponds quand même avec tes connaissances générales, en quelques phrases, et commence ta réponse par « Hors de tes notes : ».'
       : 'Réponds d’abord avec ses NOTES ci-dessous. Si la réponse n’y est pas complètement, complète avec tes connaissances en précisant « Hors de tes notes : » avant cette partie.'
-    const message = `Tu es Memo, l'assistant de révision d'un étudiant. Réponds en français simple, en quelques phrases.\n${rules}\n${found.text ? `\nNOTES :\n${found.text}\n` : ''}\nQUESTION : ${question}`
+    const message = `Tu es Memo, l'assistant de révision d'un étudiant. Réponds en français simple, en quelques phrases.\n${rules}\n${found.text ? `\n${att ? 'TEXTE JOINT' : 'NOTES'} :\n${found.text}\n` : ''}\nQUESTION : ${question}`
     const c = await p.createChat()
     const chatId = c?.id ?? c?.chatId
     if (!chatId) throw new Error('Impossible de démarrer la discussion avec l’IA du téléphone.')
@@ -328,7 +451,7 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     if (!out) throw new Error('L’IA du téléphone n’a rien répondu. Réessaie.')
     // Le petit modèle oublie parfois la mention : on l'impose quand aucune note ne correspond.
     if (outside && !/^hors de tes notes/i.test(out)) out = OUTSIDE + out
-    return { text: out, outside }
+    return { text: out, outside, truncated }
   })
   queue = job.catch(() => undefined)
   return job
