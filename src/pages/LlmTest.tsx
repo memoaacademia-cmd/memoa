@@ -119,7 +119,7 @@ export default function LlmTest() {
       <label>Chemin du modèle (change-le seulement si l'étape 2 en donne un autre) :
         <input value={path} onChange={(e) => setPath(e.target.value)} style={{ width: '100%', padding: 10, marginTop: 4, boxSizing: 'border-box' }} />
       </label>
-      <button style={btn} disabled={busy} onClick={() => run('3. Charger le modèle', (p) => p.setModelPath({ path }))}>3. Charger le modèle</button>
+      <button style={btn} disabled={busy} onClick={() => run('3. Charger le modèle', (p) => p.setModel({ path, modelType: 'task', maxTokens: 1024, topk: 40, temperature: 0.7 }))}>3. Charger le modèle</button>
 
       <label>Question (les notes de test parlent de la cellule) :
         <select value={question} onChange={(e) => setQuestion(e.target.value)} style={{ width: '100%', padding: 10, marginTop: 4 }}>
