@@ -19,13 +19,14 @@ const QUESTIONS = [
 ]
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function loadPlugin(log: (s: string) => void): Promise<any> {
+// On renvoie le plugin DANS une boîte {p}, sinon l'attente (await) ne finit jamais.
+async function loadPlugin(log: (s: string) => void): Promise<{ p: any }> {
   const mod: any = await import('@capgo/capacitor-llm')
   log('Exports du module : ' + Object.keys(mod).join(', '))
   const direct = mod.CapacitorLLM ?? mod.LLM ?? mod.CapgoLLM
-  if (direct) return direct
+  if (direct) return { p: direct }
   for (const k of Object.keys(mod)) {
-    if (mod[k] && typeof mod[k].getReadiness === 'function') return mod[k]
+    if (mod[k] && typeof mod[k].getReadiness === 'function') return { p: mod[k] }
   }
   throw new Error('Plugin introuvable dans le module.')
 }
@@ -44,17 +45,17 @@ export default function LlmTest() {
   const log = (s: string) => setLines((l) => [...l, new Date().toLocaleTimeString() + '  ' + s].slice(-60))
   const show = (x: unknown) => { try { return JSON.stringify(x) } catch { return String(x) } }
 
-  async function get(): Promise<any> {
+  async function get(): Promise<{ p: any }> {
     if (!plugin.current) plugin.current = await loadPlugin(log)
-    return plugin.current
+    return plugin.current as { p: any }
   }
 
   async function run(name: string, fn: (p: any) => Promise<unknown>) {
     setBusy(true)
     log('▶ ' + name)
     try {
-      const p = await get()
-      const r = await fn(p)
+      const h = await get()
+      const r = await fn(h.p)
       log('✔ ' + name + ' : ' + show(r))
       return r
     } catch (e: any) {
@@ -68,8 +69,8 @@ export default function LlmTest() {
     let off: Array<{ remove: () => void }> = []
     ;(async () => {
       try {
-        const p = await get()
-        const h1 = await p.addListener('downloadProgress', (e: unknown) => log('téléchargement : ' + show(e)))
+        const h = await get()
+        const h1 = await h.p.addListener('downloadProgress', (e: unknown) => log('téléchargement : ' + show(e)))
         off = [h1]
       } catch (e: any) {
         log('Plugin non chargé : ' + (e?.message || show(e)))
