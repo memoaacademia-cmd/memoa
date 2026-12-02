@@ -108,6 +108,18 @@ function Guard({ need }: { need: 'public' | 'auth' | 'onboarded' }) {
   )
 }
 
+/** BOUTON DE TEST (branche llm-test seulement) : ouvre l'écran d'essai de l'IA hors ligne. */
+function TestIaLink() {
+  return (
+    <a
+      href="#/test-ia"
+      style={{ position: 'fixed', left: 8, bottom: 90, zIndex: 50, padding: '8px 12px', borderRadius: 20, background: '#c0392b', color: '#ffffff', fontSize: 13, fontWeight: 700, textDecoration: 'none' }}
+    >
+      Test IA
+    </a>
+  )
+}
+
 function ConfirmationRoute() {
   const loc = useLocation()
   return <Confirmation email={(loc.state as { email?: string } | null)?.email ?? ''} />
@@ -126,6 +138,7 @@ export default function App() {
     <AuthProvider>
       <Theme />
       <ConnectionBanner />
+      <TestIaLink />
       <ReferralAttach />
       <ReferralGate>
       <HashRouter>
