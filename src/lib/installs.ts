@@ -18,14 +18,23 @@ function newId(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
 
+/** Identifiant anonyme de cette installation (créé si besoin). null si le stockage est inaccessible. Sert au suivi d'abus de l'IA hors ligne. */
+export function getInstallId(): string | null {
+  try {
+    let id = localStorage.getItem(ID_KEY)
+    if (!id) { id = newId(); localStorage.setItem(ID_KEY, id) }
+    return id
+  } catch { return null }
+}
+
 /** À appeler au démarrage de l'APK : prévient le serveur au plus une fois par jour. Silencieux en cas d'échec (pas d'internet, etc.). */
 export async function pingInstall(): Promise<void> {
   if (!isNative() || !supabase) return
   try {
     const today = new Date().toISOString().slice(0, 10)
     if (localStorage.getItem(DAY_KEY) === today) return
-    let id = localStorage.getItem(ID_KEY)
-    if (!id) { id = newId(); localStorage.setItem(ID_KEY, id) }
+    const id = getInstallId()
+    if (!id) return
     const version = (import.meta.env.VITE_APP_VERSION as string | undefined) ?? null
     const { error } = await supabase.rpc('register_app_install', { p_install_id: id, p_platform: 'android', p_version: version })
     if (!error) localStorage.setItem(DAY_KEY, today)

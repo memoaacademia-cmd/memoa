@@ -14,6 +14,7 @@ import { toAiText } from './blocks'
 import { isOnline } from './online'
 import { isActive } from './subscription'
 import { supabase } from './supabase'
+import { getInstallId } from './installs'
 import type { Note } from './types'
 
 /* ----------------------------- Réglages ----------------------------- */
@@ -183,7 +184,7 @@ export async function renewLocalAi(uid: string): Promise<boolean | null> {
   await restoreLocalAi(uid)
   if (!isOnline() || !supabase) return null
   try {
-    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: {} })
+    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: usageBody(uid) })
     if (error || !data) return null
     const cur = read(uid)
     if (data.allowed === true && typeof data.token === 'string') {
@@ -249,12 +250,30 @@ function explainDownloadError(e: unknown, pct: number): Error {
   return new Error(`Téléchargement arrêté à ${pct} %. ${cause} Détail technique : ${raw}`)
 }
 
+// ---- Suivi d'abus : on compte SEULEMENT le nombre de questions du jour (jamais leur texte), envoyé au serveur avec l'identifiant anonyme de l'appareil. ----
+const USAGE_KEY = 'memoa-localai-usage'
+const dayKey = () => new Date().toISOString().slice(0, 10)
+function usageToday(uid: string): number {
+  try {
+    const r = JSON.parse(localStorage.getItem(`${USAGE_KEY}:${uid}`) || 'null')
+    return r && r.day === dayKey() && Number.isFinite(r.n) ? r.n : 0
+  } catch { return 0 }
+}
+function countQuestion(uid: string) {
+  try { localStorage.setItem(`${USAGE_KEY}:${uid}`, JSON.stringify({ day: dayKey(), n: usageToday(uid) + 1 })) } catch { /* rien */ }
+}
+/** Corps ajouté aux demandes au serveur : { installId, day, questions }, ou rien si l'identifiant est indisponible. */
+function usageBody(uid: string): Record<string, unknown> {
+  const installId = getInstallId()
+  return installId ? { installId, day: dayKey(), questions: usageToday(uid) } : {}
+}
+
 /** Demande au serveur une adresse de téléchargement TEMPORAIRE du modèle (le serveur détient la clé du dépôt, jamais le téléphone).
  *  null = pas d'adresse : on retombe sur l'adresse publique (qui ne marche que tant que le dépôt est public). */
-async function temporaryModelUrl(): Promise<string | null> {
+async function temporaryModelUrl(uid: string): Promise<string | null> {
   if (!supabase || !isOnline()) return null
   try {
-    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: { want: 'download' } })
+    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: { want: 'download', ...usageBody(uid) } })
     if (error || !data || data.allowed !== true) return null
     const u = data.downloadUrl
     return typeof u === 'string' && u.startsWith('https://') ? u : null
@@ -270,7 +289,7 @@ export async function downloadLocalModel(uid: string, onProgress: (pct: number) 
   try {
     handle = await p.addListener('downloadProgress', (e) => { if (typeof e.progress === 'number') { last = Math.max(0, Math.min(100, Math.round(e.progress))); onProgress(last) } })
     let r: { path: string }
-    try { r = await p.downloadModel({ url: (await temporaryModelUrl()) ?? MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
+    try { r = await p.downloadModel({ url: (await temporaryModelUrl(uid)) ?? MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
     if (!r || typeof r.path !== 'string' || !r.path) throw new Error('Le téléchargement n’a pas donné de fichier.')
     // Contrôle de la taille du fichier quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
     const fs = plugin<FsPlugin>('Filesystem')
@@ -511,6 +530,7 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     if (!g.ok) throw new Error(g.reason || 'L’IA hors ligne n’est pas disponible.')
     const p = llm()
     if (!p) throw new Error('L’IA hors ligne n’est pas disponible.')
+    countQuestion(uid)
     // Photo ou document joint (déjà lu sur le téléphone) : il sert de base à la réponse, à la place des notes. Le contexte du petit modèle est court.
     const att = attachment?.trim() || ''
     // Aucun cours choisi et rien de joint : discussion libre, sans fouiller les notes (le modèle répond plus vite et ne mélange pas les cours).
