@@ -1,10 +1,11 @@
 // IA hors ligne (APK Android seulement) : un petit modèle tourne DANS le téléphone, sans connexion.
 // Sur le site web et sur iPhone, rien de ce fichier ne s'active : isLocalAiSupported() est faux.
 //
-// Ce que ce fichier NE fait PAS (il faut un plan écrit validé avant de toucher à Supabase) :
-//  - pas d'interrupteur à distance (général ou par étudiant) : voir remoteFlags(), qui est pour l'instant toujours « autorisé » ;
-//  - pas de jeton signé par le serveur : la marge de 4 jours est contrôlée sur le téléphone (horloge, dernier abonnement vu).
-//    Un utilisateur averti peut la contourner : à faire auditer avant le lancement.
+// Le droit d'utiliser l'IA hors ligne est un JETON SIGNÉ par le serveur (fonction Supabase, valable 4 jours, renouvelé à chaque reconnexion).
+// Le téléphone vérifie la signature avec une clé publique : il ne peut ni fabriquer le droit, ni rallonger la marge.
+// Le serveur refuse le jeton si l'interrupteur général est coupé, si le compte est coupé, ou si l'abonnement Premium est terminé.
+// Limites connues (à faire auditer avant le lancement) : hors ligne, l'heure du téléphone n'est pas fiable ; une coupure ne s'applique
+// qu'à la prochaine reconnexion ; Play Integrity n'est pas encore en place.
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { getSubscription } from './api'
 import { OFFLINE_AI_FOR_TRIAL } from './features'
@@ -12,6 +13,7 @@ import { TRIAL_DAYS, compute as computePlan } from './plan'
 import { toAiText } from './blocks'
 import { isOnline } from './online'
 import { isActive } from './subscription'
+import { supabase } from './supabase'
 import type { Note } from './types'
 
 /* ----------------------------- Réglages ----------------------------- */
@@ -31,6 +33,10 @@ export const CONSENT_VERSION = '1'
 
 const DAY = 86_400_000
 const KEY = 'memoa-localai'
+/** Nom (adresse) de la fonction serveur qui donne le jeton. */
+const TOKEN_FN = 'smart-handler'
+/** Clé PUBLIQUE de vérification des jetons (ECDSA P-256, format SPKI en base64). Elle peut rester dans le dépôt : la clé secrète vit uniquement dans Supabase. */
+const TOKEN_PUBLIC_KEY = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkVFz0KJSef1WJfXWnZrl/AgYjLOmLq3iREJszkj95mvbNnLJz4RQNzdY/yF+EK+29SK1erWZscIupIckg3P1ZA=='
 const MAX_CONTEXT = 1500 // caractères de notes donnés au modèle (son contexte est court)
 const ANSWER_TIMEOUT = 120_000 // attente du premier mot
 const IDLE_END = 8_000 // le plugin n'envoie pas toujours « aiFinished » : réponse finie si plus aucun texte pendant 8 s
@@ -72,8 +78,10 @@ interface Saved {
   u: string
   consent?: { v: string; at: number }
   model?: { path: string; at: number }
-  /** Dernière fois où l'abonnement a été vu actif, avec une connexion. */
-  stamp?: { at: number; subExp: string }
+  /** Jeton signé par le serveur (voir verifyToken). Sa signature est revérifiée à chaque démarrage : modifier ce texte l'invalide. */
+  token?: string
+  /** Dernier refus du serveur (information d'affichage seulement : le droit lui-même ne dépend que du jeton). */
+  denied?: { why: 'global' | 'user' | 'premium'; message: string | null; at: number }
   /** Heure la plus récente vue : sert à repérer une horloge reculée. */
   maxSeen?: number
 }
@@ -92,8 +100,40 @@ export const isModelInstalled = (uid: string) => !!read(uid).model?.path
 
 /* ----------------------------- Droit d'utiliser l'IA hors ligne ----------------------------- */
 
-/** Interrupteurs à distance (général / par étudiant). PAS ENCORE BRANCHÉS : demande un plan écrit validé (tables Supabase). */
-function remoteFlags(): { global: boolean; user: boolean } { return { global: true, user: true } }
+interface Claims { uid: string; iat: number; exp: number; subExp: string }
+/** Jetons dont la signature a été vérifiée, EN MÉMOIRE seulement (jamais relus depuis le stockage sans vérification). null = pas de droit valide. */
+const verified: Record<string, Claims | null> = {}
+
+function unb64(s: string): ArrayBuffer {
+  const t = s.replace(/-/g, '+').replace(/_/g, '/')
+  const bin = atob(t + '='.repeat((4 - (t.length % 4)) % 4))
+  const buf = new ArrayBuffer(bin.length)
+  const out = new Uint8Array(buf)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return buf
+}
+
+/** Vérifie la signature du serveur et que le jeton est bien celui de cet étudiant. Renvoie ses données, ou null. */
+async function verifyToken(token: string, uid: string): Promise<Claims | null> {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    if (!subtle) return null
+    const parts = token.split('.')
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null
+    const key = await subtle.importKey('spki', unb64(TOKEN_PUBLIC_KEY), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+    const ok = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unb64(parts[1]), new TextEncoder().encode(parts[0]))
+    if (!ok) return null
+    const c = JSON.parse(new TextDecoder().decode(unb64(parts[0])))
+    if (!c || c.v !== 1 || c.uid !== uid || typeof c.iat !== 'number' || typeof c.exp !== 'number' || typeof c.subExp !== 'string') return null
+    return { uid: c.uid, iat: c.iat, exp: c.exp, subExp: c.subExp }
+  } catch { return null }
+}
+
+/** Relit le jeton enregistré et revérifie sa signature (fonctionne sans internet). À appeler au démarrage. */
+export async function restoreLocalAi(uid: string): Promise<void> {
+  const tok = read(uid).token
+  verified[uid] = tok ? await verifyToken(tok, uid) : null
+}
 
 export interface Gate { ok: boolean; installed: boolean; reason?: string; daysLeft?: number }
 
@@ -107,13 +147,18 @@ export function localAiGate(uid: string): Gate {
   s.maxSeen = Math.max(s.maxSeen ?? 0, now)
   write(s)
   if (!hasConsent(uid)) return { ok: false, installed, reason: 'Ouvre « IA hors ligne » dans ton profil pour accepter les conditions.' }
-  const f = remoteFlags()
-  if (!f.global || !f.user) return { ok: false, installed, reason: 'L’IA hors ligne est momentanément indisponible.' }
-  if (!s.stamp) return { ok: false, installed, reason: 'Reconnecte-toi à internet une fois pour réactiver l’IA hors ligne.' }
-  const left = Math.ceil((s.stamp.at + OFFLINE_DAYS * DAY - now) / DAY)
-  if (now - s.stamp.at > OFFLINE_DAYS * DAY) return { ok: false, installed, reason: `Tu es hors ligne depuis plus de ${OFFLINE_DAYS} jours. Reconnecte-toi à internet pour réactiver l’IA hors ligne.` }
-  if (!isActive(s.stamp.subExp, now)) return { ok: false, installed, reason: 'Ton abonnement Premium est terminé : l’IA hors ligne est bloquée. Recharge pour la retrouver.' }
-  return { ok: true, installed, daysLeft: Math.max(1, left) }
+  const d = s.denied
+  if (d && (d.why === 'global' || d.why === 'user')) return { ok: false, installed, reason: 'L’IA hors ligne est momentanément indisponible.' + (d.message ? ' ' + d.message : '') }
+  if (!(uid in verified)) { void restoreLocalAi(uid); return { ok: false, installed, reason: 'Vérification de ton droit en cours… Réessaie dans un instant.' } }
+  const c = verified[uid]
+  if (!c) {
+    if (d?.why === 'premium') return { ok: false, installed, reason: 'Ton abonnement Premium est terminé : l’IA hors ligne est bloquée. Recharge pour la retrouver.' }
+    return { ok: false, installed, reason: 'Reconnecte-toi à internet une fois pour réactiver l’IA hors ligne.' }
+  }
+  if (now < c.iat - 10 * 60_000) return { ok: false, installed, reason: 'L’heure de ton téléphone semble avoir été reculée. Reconnecte-toi à internet pour continuer.' }
+  if (now > c.exp || now - c.iat > OFFLINE_DAYS * DAY) return { ok: false, installed, reason: `Tu es hors ligne depuis plus de ${OFFLINE_DAYS} jours. Reconnecte-toi à internet pour réactiver l’IA hors ligne.` }
+  if (!isActive(c.subExp, now)) return { ok: false, installed, reason: 'Ton abonnement Premium est terminé : l’IA hors ligne est bloquée. Recharge pour la retrouver.' }
+  return { ok: true, installed, daysLeft: Math.max(1, Math.ceil((c.exp - now) / DAY)) }
 }
 
 /** Droit d'utiliser l'IA hors ligne, vérifié avec le serveur. Renvoie la date de fin du droit (abonnement Premium actif, ou essai gratuit si
@@ -128,23 +173,36 @@ async function accessUntil(uid: string): Promise<string | null> {
   return null
 }
 
-/** À appeler quand le téléphone a du réseau : renouvelle la marge de 4 jours si le droit est actif. Retourne true/false, ou null si on n'a pas pu vérifier. */
+/** À appeler à l'ouverture de l'appli et quand le téléphone a du réseau : revérifie le jeton enregistré (même hors ligne), puis, avec internet,
+ *  demande au serveur un jeton neuf de 4 jours. Retourne true (droit renouvelé), false (le serveur refuse : voir « denied »), ou null (impossible à vérifier). */
 export async function renewLocalAi(uid: string): Promise<boolean | null> {
-  if (!isLocalAiSupported() || !isOnline()) return null
-  const s = read(uid)
-  if (!s.model?.path) return null // rien d'installé : pas de requête inutile
+  if (!isLocalAiSupported()) return null
+  if (!read(uid).model?.path) return null // rien d'installé : pas de requête inutile
+  await restoreLocalAi(uid)
+  if (!isOnline() || !supabase) return null
   try {
-    const until = await accessUntil(uid)
+    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: {} })
+    if (error || !data) return null
     const cur = read(uid)
-    if (until) {
-      cur.stamp = { at: Date.now(), subExp: until }
+    if (data.allowed === true && typeof data.token === 'string') {
+      const c = await verifyToken(data.token, uid)
+      if (!c) return null
+      cur.token = data.token
+      delete cur.denied
       cur.maxSeen = Math.max(cur.maxSeen ?? 0, Date.now())
       write(cur)
+      verified[uid] = c
       return true
     }
-    delete cur.stamp
-    write(cur)
-    return false
+    if (data.allowed === false) {
+      const why = data.reason === 'global' || data.reason === 'user' ? data.reason : 'premium'
+      delete cur.token
+      cur.denied = { why, message: typeof data.message === 'string' ? data.message.slice(0, 200) : null, at: Date.now() }
+      write(cur)
+      verified[uid] = null
+      return false
+    }
+    return null
   } catch { return null }
 }
 
