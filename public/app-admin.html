@@ -149,6 +149,17 @@ svg text{fill:var(--mut);font-size:10px;font-family:inherit}
     <h2 style="font-size:14px">Comptes coupés</h2>
     <div id="ai-list"><p class="empty">Chargement…</p></div>
   </section>
+  <section class="card" id="watch-card">
+    <h2>Comptes à surveiller (IA hors ligne)</h2>
+    <p class="sub">Un compte apparaît ici s'il a servi sur plusieurs appareils, ou posé beaucoup de questions en un jour. C'est un signal, pas une preuve : les chiffres viennent du téléphone, et rien n'est coupé automatiquement. On ne voit jamais le texte des questions.</p>
+    <p class="err" id="watch-err" role="alert"></p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <label class="sub" style="margin:0">Appareils (30 j) ≥ <input id="watch-dev" type="number" min="1" max="50" value="3" style="width:64px;min-height:36px;padding:0 8px;border-radius:10px;border:1.5px solid var(--line);background:var(--card);color:var(--ink)"></label>
+      <label class="sub" style="margin:0">Questions par jour ≥ <input id="watch-q" type="number" min="1" max="10000" value="200" style="width:80px;min-height:36px;padding:0 8px;border-radius:10px;border:1.5px solid var(--line);background:var(--card);color:var(--ink)"></label>
+      <button class="btn sm" id="watch-refresh" type="button">Actualiser</button>
+    </div>
+    <div id="watch-list"><p class="empty">Chargement…</p></div>
+  </section>
   <section class="card" id="pa-card">
     <h2>Programme partenaire <span class="tag w" id="pa-badge" hidden></span></h2>
     <p class="sub">Valide les demandes, paie les retraits par Mobile Money, puis marque « payé ».</p>
@@ -261,7 +272,7 @@ async function load(){
     if(!r.ok){$('aerr').textContent='Impossible de charger les chiffres pour le moment (code '+r.status+').';return}
     var stats=await r.json();render(stats);
     loadInstalls((stats.totals||{}).students);
-    loadProfiles();loadData();loadPartners();loadApk();loadOfflineAi();
+    loadProfiles();loadData();loadPartners();loadApk();loadOfflineAi();loadWatch();
   }catch(x){$('aerr').textContent='Pas de connexion. Réessaie dans un instant.'}
   finally{$('refresh').disabled=false}
 }
@@ -670,6 +681,36 @@ $('ai-list').addEventListener('click',async function(e){
   b.disabled=true;$('ai-err').textContent='';$('ai-ok').textContent='';
   try{renderOfflineAi(await rpc('admin_local_ai_unblock',{p_user_id:b.getAttribute('data-ai-unblock')}));$('ai-ok').textContent='Compte rallumé.'}
   catch(x){$('ai-err').textContent=aiErr(x);b.disabled=false}
+});
+
+/* ---------- Comptes à surveiller (0041_ia_hors_ligne_suivi.sql) ---------- */
+function watchNum(id,def,min,max){var n=Math.floor(Number($(id).value));return isFinite(n)?Math.max(min,Math.min(max,n)):def}
+async function loadWatch(){
+  $('watch-err').textContent='';
+  try{
+    var rows=await rpc('admin_local_ai_watchlist',{p_min_devices:watchNum('watch-dev',3,1,50),p_max_daily:watchNum('watch-q',200,1,10000)});
+    $('watch-list').innerHTML=(rows&&rows.length)?rows.map(function(r){
+      var act=r.blocked?'<button class="btn sm" data-watch-unblock="'+esc(r.user_id)+'" type="button">Rallumer</button>':'<button class="btn sm p" data-watch-block="'+esc(r.email||'')+'" type="button"'+(r.email?'':' disabled')+'>Couper</button>';
+      return '<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)"><div><b>'+esc(r.email||r.user_id)+'</b>'+(r.blocked?' <span class="tag r">coupé</span>':'')+'<div class="sub" style="margin:0">'+nf(r.devices)+' appareil(s) · '+nf(r.questions_7)+' question(s) sur 7 jours · pic de '+nf(r.max_daily)+' par jour · dernière activité '+esc(r.last_day||'–')+'</div></div>'+act+'</div>';
+    }).join(''):'<p class="empty">Aucun compte à surveiller avec ces seuils.</p>';
+  }catch(x){
+    $('watch-err').textContent=x&&x.code===401?'Ta session a expiré. Reconnecte-toi.':(x&&x.code===404?'Liste introuvable : exécute 0041_ia_hors_ligne_suivi.sql dans Supabase.':'Liste indisponible pour le moment'+(x&&x.code?' (code '+x.code+')':'')+'.');
+    $('watch-list').innerHTML='';
+  }
+}
+$('watch-refresh').addEventListener('click',loadWatch);
+$('watch-list').addEventListener('click',async function(e){
+  var bb=e.target.closest&&e.target.closest('button[data-watch-block]');
+  var ub=e.target.closest&&e.target.closest('button[data-watch-unblock]');
+  if(!bb&&!ub)return;
+  var btn=bb||ub;
+  if(bb){var em=bb.getAttribute('data-watch-block');if(!em||!confirm('Couper l\u2019IA hors ligne pour '+em+' ?'))return}
+  btn.disabled=true;$('watch-err').textContent='';
+  try{
+    if(bb)await rpc('admin_local_ai_block',{p_email:em,p_reason:'Signalé par le suivi d\u2019usage'});
+    else await rpc('admin_local_ai_unblock',{p_user_id:ub.getAttribute('data-watch-unblock')});
+    loadOfflineAi();loadWatch();
+  }catch(x){$('watch-err').textContent=aiErr(x);btn.disabled=false}
 });
 
 if(getToken()){showApp();load()}else showLogin('');
