@@ -16,7 +16,7 @@ permissions:
 
 # Changer ota-n1 en ota-n2 quand on ajoute un module Android ou une autorisation (il faut alors une nouvelle APK).
 env:
-  OTA_CHANNEL: ota-n1
+  OTA_CHANNEL: ota-n2
 
 jobs:
   apk:
@@ -53,6 +53,7 @@ jobs:
         run: |
           npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7 @capacitor/browser@7 @capacitor/app@7 @capacitor/network@7
           npm install --no-audit --no-fund @capgo/capacitor-updater@lts-v7
+          npm install --no-audit --no-fund @capgo/capacitor-llm@7.2.15
           npm install --no-audit --no-fund @capacitor-community/text-to-speech@6
           npm install --no-audit --no-fund @capacitor-community/file-opener@7 || npm install --no-audit --no-fund @capacitor-community/file-opener@6 || echo "Ouverture de PDF indisponible : le menu de partage prendra le relais."
           echo "--- Modules Capacitor installés ---"
@@ -71,7 +72,7 @@ jobs:
           npm run build
         env:
           # Mise à jour à distance. Pour le Play Store : mettre '0'.
-          VITE_OTA: '1'
+          VITE_OTA: ${{ github.ref == 'refs/heads/apk' && '1' || '0' }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
@@ -89,6 +90,12 @@ jobs:
 
       - name: Créer le projet Android
         run: npx cap add android
+
+      # Le plugin d'IA hors ligne demande Android 7 (API 24) au minimum.
+      - name: Version Android minimale 24
+        run: |
+          sed -i "s/minSdkVersion = [0-9]*/minSdkVersion = 24/" android/variables.gradle
+          grep -n "minSdkVersion" android/variables.gradle
 
       - name: Autorisations Android (micro, voix) et retour de la connexion Google
         run: |

@@ -17,6 +17,8 @@ import Assistant from './pages/Assistant'
 import { Me, Premium, Settings } from './pages/Me'
 import { About, Feedback, Help, Privacy, Terms } from './pages/Info'
 import Tours from './pages/Tours'
+import OfflineAi from './pages/OfflineAi'
+import LocalAiKeeper from './components/LocalAiKeeper'
 import Partner from './pages/Partner'
 import { AuthProvider, useAuth } from './lib/auth'
 import { OutboxSync } from './components/OfflineSave'
@@ -126,6 +128,7 @@ export default function App() {
       <Theme />
       <ConnectionBanner />
       <ReferralAttach />
+      <LocalAiKeeper />
       <ReferralGate>
       <HashRouter>
         <Routes>
@@ -165,6 +168,7 @@ export default function App() {
             <Route path="/assistant" element={<Assistant />} />
             <Route path="/moi" element={<Me />} />
             <Route path="/parametres" element={<Settings />} />
+            <Route path="/ia-hors-ligne" element={<OfflineAi />} />
             <Route path="/premium" element={<Premium />} />
             <Route path="/partenaire" element={PARTNER_PROGRAM_ENABLED ? <Partner /> : <Navigate to="/moi" replace />} />
             <Route path="/visites" element={<Tours />} />

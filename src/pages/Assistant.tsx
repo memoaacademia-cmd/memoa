@@ -16,6 +16,8 @@ import { extractPdfText } from '../lib/pdfimport'
 import { canDictate, canSpeak, dictationMessage, speak, startDictation, stopSpeaking, useVoice, type Dictation } from '../lib/speech'
 import type { Message } from '../lib/types'
 import { IMAGE_GENERATION_ENABLED, WEB_SEARCH_ENABLED } from '../lib/features'
+import { answerLocally, isLocalAiSupported, isModelInstalled, localAiGate, networkKind } from '../lib/localai'
+import { isOnline } from '../lib/online'
 
 const SUGGESTIONS = ['Résume ce cours', 'Donne-moi des exemples', 'Fais-moi un quiz de 5 questions']
 
@@ -247,6 +249,29 @@ export default function Assistant() {
     // Interrupteur éteint : Memo dit tout de suite qu'il ne crée pas d'images, sans appeler le serveur (rien n'est consommé).
     if (!joined && !wasEditing && isImageRequest(prompt)) {
       setMessages([...base, { ...userMsg, local: true }, { id: 'a' + Date.now(), role: 'assistant', local: true, created_at: '', content: IMAGE_NO }])
+      return
+    }
+    // IA hors ligne (APK Android) : sans connexion, et seulement pour une simple question (ni fichier joint, ni message modifié),
+    // la réponse vient du modèle du téléphone. Ces messages ne sont pas enregistrés sur le serveur (local: true).
+    const localReady = !!user && !wasEditing && isLocalAiSupported() && isModelInstalled(user.id)
+    if (user && localReady && (!isOnline() || (await networkKind()) === 'none')) {
+      setMessages([...base, { ...userMsg, local: true }])
+      setThinking(true)
+      const g = localAiGate(user.id)
+      // On n'utilise pas run() ici : hors ligne, il remplacerait n'importe quelle erreur par « Pas de connexion », et on ne verrait plus la vraie cause.
+      let loc: Awaited<ReturnType<typeof answerLocally>> | undefined
+      let failure = ''
+      if (g.ok) {
+        try { loc = await answerLocally(user.id, prompt, courseId || null, joined?.text) } catch (e) {
+          const o = (e && typeof e === 'object' ? e : {}) as { message?: unknown }
+          failure = (e instanceof Error ? e.message : typeof e === 'string' ? e : typeof o.message === 'string' ? o.message : '') || 'Échec de l’IA du téléphone (cause inconnue).'
+        }
+      }
+      if (gen !== chatRun.gen) return
+      setThinking(false)
+      if (!g.ok) { setError(g.reason ?? 'L’IA hors ligne n’est pas disponible pour le moment.'); return }
+      if (failure) { setError('IA hors ligne : ' + failure); return }
+      if (loc) setMessages((m) => [...m, { id: 'a' + Date.now(), role: 'assistant', local: true, content: loc.text + (loc.truncated ? '\n\n(Hors ligne, seul le début de ton document a pu être lu. Reconnecte-toi pour que Memo lise tout.)' : '') + '\n\n(IA hors ligne : elle peut se tromper, vérifie avec tes notes.)', created_at: '' }])
       return
     }
     setMessages([...base, userMsg])

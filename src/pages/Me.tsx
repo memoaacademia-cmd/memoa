@@ -18,6 +18,7 @@ import { currentStreak } from '../lib/streak'
 import { plaqueFor } from '../lib/plaque'
 import type { LibAuthor } from '../lib/types'
 import { track } from '../lib/track'
+import { isLocalAiSupported } from '../lib/localai'
 
 
 /* Carte Premium du profil : une seule carte, dont le contenu suit l'état réel du compte. */
@@ -72,6 +73,8 @@ function PremiumCard({ plan }: { plan: ReturnType<typeof usePlan> }) {
 }
 
 export function Me() {
+  // IA hors ligne : visible pour tous les étudiants de l'APK Android (les non-Premium voient la carte Premium en cliquant).
+  const offlineAi = isLocalAiSupported()
   const { user, profile, refresh } = useAuth()
   const { error, run } = useAction()
   const act = useLoad(() => listActivity(user?.id ?? ''), [user?.id])
@@ -128,6 +131,7 @@ export function Me() {
         <Row tour="me-profile" icon="user" title="Mon profil" right="Modifier" to="/inscription?edit=1" />
         <Row tour="me-memo" iconNode={<MemoAvatar animal={profile?.memo_animal ?? 'hibou'} size={30} />} title="Mon Memo" right="Changer" to="/adoption?change=1" />
         <Row tour="me-settings" icon="gear" title="Réglages" sub="Notifications, thème, déconnexion et plus" to="/parametres" />
+        {offlineAi && <Row icon="bolt" title="IA hors ligne" sub="Garde Memo avec toi même sans internet" to="/ia-hors-ligne" />}
         {PARTNER_PROGRAM_ENABLED && <Row icon="star" title="Programme partenaire" sub="Gagne 1 $ par étudiant qui s’abonne" to="/partenaire" />}
       </RowGroup>
       <RowGroup label="Aide">

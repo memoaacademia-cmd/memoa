@@ -30,6 +30,10 @@ export const PARTNER_PROGRAM_ENABLED = true
 /** Création d'images par Memo (Premium). Éteint : Memo répond qu'il ne sait pas créer d'images. Même s'il est allumé ici, le serveur doit avoir IMAGE_MODEL configuré. */
 export const IMAGE_GENERATION_ENABLED = false
 
+/** IA hors ligne (APK Android) : le bouton est visible pour TOUS les étudiants. Ceux qui ne sont pas autorisés voient la carte « Passe d'abord en Premium » qui mène au paiement.
+ *  OFFLINE_AI_FOR_TRIAL : true = les étudiants en essai gratuit de 7 jours peuvent aussi l'utiliser (jusqu'à la fin de leur essai) ; false = Premium seulement. */
+export const OFFLINE_AI_FOR_TRIAL = false
+
 // Clé PUBLIQUE des notifications (VAPID) : elle peut rester dans le dépôt. La clé privée, elle, vit uniquement dans les secrets Supabase.
 // Tant que cette valeur est vide, les notifications sont cachées partout dans l'application.
 export const VAPID_PUBLIC_KEY =
