@@ -124,6 +124,31 @@ svg text{fill:var(--mut);font-size:10px;font-family:inherit}
     <div class="kpi"><b id="in-rate">–</b><span>des inscrits l'ont installée</span><small id="in-rate-sub"></small></div>
   </section>
   <p class="err" id="in-err" role="alert"></p>
+  <section class="kpis" aria-label="Installations de l'APK Android">
+    <div class="kpi"><b id="apk-total">–</b><span>APK Android installées</span><small>depuis le compteur officiel</small></div>
+    <div class="kpi"><b id="apk-new">–</b><span>nouvelles sur la période</span><small>installations vues pour la première fois</small></div>
+    <div class="kpi"><b id="apk-a7">–</b><span>ouvertes ces 7 jours</span><small id="apk-a30"></small></div>
+    <div class="kpi"><b id="apk-ver">–</b><span>version la plus répandue</span><small id="apk-ver-sub"></small></div>
+  </section>
+  <p class="err" id="apk-err" role="alert"></p>
+  <section class="card" id="ai-card">
+    <h2>IA hors ligne <span class="tag" id="ai-badge" hidden></span></h2>
+    <p class="sub">Interrupteurs à distance. Une coupure s'applique dès que le téléphone de l'étudiant retrouve internet (hors ligne, son jeton reste valable jusqu'à 4 jours).</p>
+    <p class="err" id="ai-err" role="alert"></p>
+    <p class="pa-ok" id="ai-ok" role="status"></p>
+    <div style="display:grid;gap:8px;margin-bottom:14px">
+      <input id="ai-msg" type="text" maxlength="200" placeholder="Message affiché aux étudiants en cas de coupure (facultatif)" aria-label="Message en cas de coupure" style="min-height:42px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink)">
+      <div><button class="btn p" id="ai-toggle" type="button">Chargement…</button></div>
+    </div>
+    <h2 style="font-size:14px">Couper un étudiant</h2>
+    <div style="display:grid;gap:8px;margin:8px 0 14px">
+      <input id="ai-email" type="email" placeholder="Adresse e-mail du compte" aria-label="Adresse e-mail du compte à couper" style="min-height:42px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink)">
+      <input id="ai-reason" type="text" maxlength="200" placeholder="Raison (pour ton suivi, facultatif)" aria-label="Raison de la coupure" style="min-height:42px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink)">
+      <div><button class="btn" id="ai-block" type="button">Couper ce compte</button></div>
+    </div>
+    <h2 style="font-size:14px">Comptes coupés</h2>
+    <div id="ai-list"><p class="empty">Chargement…</p></div>
+  </section>
   <section class="card" id="pa-card">
     <h2>Programme partenaire <span class="tag w" id="pa-badge" hidden></span></h2>
     <p class="sub">Valide les demandes, paie les retraits par Mobile Money, puis marque « payé ».</p>
@@ -236,7 +261,7 @@ async function load(){
     if(!r.ok){$('aerr').textContent='Impossible de charger les chiffres pour le moment (code '+r.status+').';return}
     var stats=await r.json();render(stats);
     loadInstalls((stats.totals||{}).students);
-    loadProfiles();loadData();loadPartners();
+    loadProfiles();loadData();loadPartners();loadApk();loadOfflineAi();
   }catch(x){$('aerr').textContent='Pas de connexion. Réessaie dans un instant.'}
   finally{$('refresh').disabled=false}
 }
@@ -582,6 +607,69 @@ $('pa-card').addEventListener('click',async function(e){
     else $('pa-err').textContent=PA_MSG[res]||'Action non effectuée.';
     loadPartners();
   }catch(x){$('pa-err').textContent=paErr(x);b.disabled=false}
+});
+
+/* ---------- APK Android : compteur officiel (0040_compteur_apk.sql) ---------- */
+async function loadApk(){
+  $('apk-err').textContent='';
+  try{
+    var d=await rpc('admin_app_installs_stats',{p_days:Number($('days').value)});
+    $('apk-total').textContent=nf(d.total);
+    $('apk-new').textContent=nf(d.new_period);
+    $('apk-a7').textContent=nf(d.active_7);
+    $('apk-a30').textContent=nf(d.active_30)+' sur 30 jours';
+    var v=(d.versions||[])[0];
+    $('apk-ver').textContent=v?String(v.version):'–';
+    $('apk-ver-sub').textContent=v?nf(v.n)+' installation(s)':'';
+  }catch(x){
+    $('apk-err').textContent=x&&x.code===401?'Ta session a expiré. Reconnecte-toi.':(x&&x.code===404?'Compteur APK introuvable : exécute 0040_compteur_apk.sql dans Supabase.':'Compteur APK indisponible pour le moment'+(x&&x.code?' (code '+x.code+')':'')+'.');
+  }
+}
+
+/* ---------- IA hors ligne : interrupteurs (0038 et 0039) ---------- */
+var AI={enabled:true};
+function aiErr(x){return x&&x.code===401?'Ta session a expiré. Reconnecte-toi.':(x&&x.code===404?'Fonction introuvable : exécute 0038 et 0039 dans Supabase.':(x&&x.code===400?'Compte introuvable ou demande refusée.':'Action impossible pour le moment'+(x&&x.code?' (code '+x.code+')':'')+'.'))}
+function renderOfflineAi(d){
+  AI.enabled=d.enabled!==false;
+  var b=$('ai-badge');b.hidden=false;b.className='tag'+(AI.enabled?'':' r');b.textContent=AI.enabled?'allumée pour tous':'COUPÉE pour tous';
+  var t=$('ai-toggle');t.disabled=false;t.className='btn'+(AI.enabled?'':' p');t.textContent=AI.enabled?'Couper l\u2019IA hors ligne pour tout le monde':'Rallumer l\u2019IA hors ligne pour tout le monde';
+  if(!AI.enabled&&d.message&&!$('ai-msg').value)$('ai-msg').value=d.message;
+  var rows=d.blocked||[];
+  $('ai-list').innerHTML=rows.length?rows.map(function(r){
+    return '<div style="display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)"><div><b>'+esc(r.email||r.user_id)+'</b><div class="sub" style="margin:0">'+esc(r.reason||'Sans raison indiquée')+' · '+fdate(r.blocked_at)+'</div></div><button class="btn sm" data-ai-unblock="'+esc(r.user_id)+'" type="button">Rallumer</button></div>';
+  }).join(''):'<p class="empty">Aucun compte coupé.</p>';
+}
+async function loadOfflineAi(){
+  $('ai-err').textContent='';
+  try{renderOfflineAi(await rpc('admin_local_ai_state',{}))}
+  catch(x){$('ai-err').textContent=aiErr(x);$('ai-toggle').textContent='Indisponible';$('ai-toggle').disabled=true;$('ai-list').innerHTML=''}
+}
+$('ai-toggle').addEventListener('click',async function(){
+  var next=!AI.enabled;
+  if(!next&&!confirm('Couper l\u2019IA hors ligne pour TOUS les étudiants ? Elle se bloquera dès que leur téléphone retrouvera internet.'))return;
+  $('ai-err').textContent='';$('ai-ok').textContent='';this.disabled=true;
+  try{
+    renderOfflineAi(await rpc('admin_local_ai_set_global',{p_enabled:next,p_message:next?null:($('ai-msg').value.trim()||null)}));
+    $('ai-ok').textContent=next?'IA hors ligne rallumée pour tous.':'IA hors ligne coupée pour tous.';
+    if(next)$('ai-msg').value='';
+  }catch(x){$('ai-err').textContent=aiErr(x);this.disabled=false}
+});
+$('ai-block').addEventListener('click',async function(){
+  var em=$('ai-email').value.trim();
+  if(!em){$('ai-err').textContent='Écris l\u2019adresse e-mail du compte.';return}
+  if(!confirm('Couper l\u2019IA hors ligne pour '+em+' ?'))return;
+  $('ai-err').textContent='';$('ai-ok').textContent='';this.disabled=true;
+  try{
+    renderOfflineAi(await rpc('admin_local_ai_block',{p_email:em,p_reason:$('ai-reason').value.trim()||null}));
+    $('ai-ok').textContent='Compte coupé : '+em;$('ai-email').value='';$('ai-reason').value='';
+  }catch(x){$('ai-err').textContent=aiErr(x)}
+  this.disabled=false;
+});
+$('ai-list').addEventListener('click',async function(e){
+  var b=e.target.closest&&e.target.closest('button[data-ai-unblock]');if(!b)return;
+  b.disabled=true;$('ai-err').textContent='';$('ai-ok').textContent='';
+  try{renderOfflineAi(await rpc('admin_local_ai_unblock',{p_user_id:b.getAttribute('data-ai-unblock')}));$('ai-ok').textContent='Compte rallumé.'}
+  catch(x){$('ai-err').textContent=aiErr(x);b.disabled=false}
 });
 
 if(getToken()){showApp();load()}else showLogin('');
