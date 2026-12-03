@@ -271,7 +271,7 @@ export default function Assistant() {
       setThinking(false)
       if (!g.ok) { setError(g.reason ?? 'L’IA hors ligne n’est pas disponible pour le moment.'); return }
       if (failure) { setError('IA hors ligne : ' + failure); return }
-      if (loc) setMessages((m) => [...m, { id: 'a' + Date.now(), role: 'assistant', local: true, content: loc.text + (loc.truncated ? '\n\n(Hors ligne, seul le début de ton document a pu être lu. Reconnecte-toi pour que Memo lise tout.)' : ''), created_at: '' }])
+      if (loc) setMessages((m) => [...m, { id: 'a' + Date.now(), role: 'assistant', local: true, content: loc.text + (loc.truncated ? '\n\n(Hors ligne, seul le début de ton document a pu être lu. Reconnecte-toi pour que Memo lise tout.)' : '') + '\n\n(IA hors ligne : elle peut se tromper, vérifie avec tes notes.)', created_at: '' }])
       return
     }
     setMessages([...base, userMsg])

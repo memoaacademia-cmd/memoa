@@ -26,6 +26,8 @@ export const MODEL = {
   label: '555 Mo',
   freeNeeded: '1,5 Go'
 }
+/** Taille minimale acceptée : 99,9 % de la taille attendue. Un fichier coupé est toujours plus petit ; la marge évite de refuser un bon fichier pour quelques octets. */
+const MIN_BYTES = Math.floor(MODEL.bytes * 0.999)
 /** Nombre de jours d'utilisation hors ligne d'affilée. Renouvelé à chaque reconnexion. */
 export const OFFLINE_DAYS = 4
 /** À augmenter si le texte de l'écran d'information change : l'étudiant doit alors confirmer de nouveau. */
@@ -34,7 +36,7 @@ export const CONSENT_VERSION = '1'
 const DAY = 86_400_000
 const KEY = 'memoa-localai'
 /** Nom (adresse) de la fonction serveur qui donne le jeton. */
-const TOKEN_FN = 'smart-handler'
+const TOKEN_FN = 'dynamic-processor'
 /** Clé PUBLIQUE de vérification des jetons (ECDSA P-256, format SPKI en base64). Elle peut rester dans le dépôt : la clé secrète vit uniquement dans Supabase. */
 const TOKEN_PUBLIC_KEY = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkVFz0KJSef1WJfXWnZrl/AgYjLOmLq3iREJszkj95mvbNnLJz4RQNzdY/yF+EK+29SK1erWZscIupIckg3P1ZA=='
 const MAX_CONTEXT = 1500 // caractères de notes donnés au modèle (son contexte est court)
@@ -137,7 +139,7 @@ export async function restoreLocalAi(uid: string): Promise<void> {
 
 export interface Gate { ok: boolean; installed: boolean; reason?: string; daysLeft?: number }
 
-/** Peut-on utiliser l'IA du téléphone maintenant ? Contrôle fait sur le téléphone, sans réseau. */
+/** Peut-on utiliser l'IA hors ligne maintenant ? Contrôle fait sur le téléphone, sans réseau. */
 export function localAiGate(uid: string): Gate {
   const s = read(uid)
   const installed = !!s.model?.path
@@ -270,12 +272,12 @@ export async function downloadLocalModel(uid: string, onProgress: (pct: number) 
     let r: { path: string }
     try { r = await p.downloadModel({ url: (await temporaryModelUrl()) ?? MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
     if (!r || typeof r.path !== 'string' || !r.path) throw new Error('Le téléchargement n’a pas donné de fichier.')
-    // Contrôle de taille quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
+    // Contrôle de la taille du fichier quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
     const fs = plugin<FsPlugin>('Filesystem')
     if (fs) {
       try {
         const st = await fs.stat({ path: r.path.startsWith('file://') ? r.path : 'file://' + r.path })
-        if (typeof st.size === 'number' && st.size < MODEL.bytes * 0.98) throw new Error('INCOMPLET')
+        if (typeof st.size === 'number' && st.size < MIN_BYTES) throw new Error('INCOMPLET')
       } catch (e) {
         if (e instanceof Error && e.message === 'INCOMPLET') throw new Error('Le téléchargement est incomplet. Réessaie, de préférence en Wi-Fi.')
         /* contrôle impossible sur ce téléphone : on fait confiance au téléchargement */
@@ -308,7 +310,7 @@ async function adoptExisting(uid: string): Promise<boolean> {
   if (!fs) return false
   try {
     const st = await fs.stat({ path: MODEL.file, directory: 'DATA' })
-    if (typeof st.size !== 'number' || st.size < MODEL.bytes * 0.98) return false
+    if (typeof st.size !== 'number' || st.size < MIN_BYTES) return false
     const uri = typeof st.uri === 'string' && st.uri ? st.uri : ''
     const path = uri ? uri.replace(/^file:\/\//, '') : ''
     if (!path) return false
@@ -397,8 +399,18 @@ export function loadLocalModel(uid: string): Promise<void> {
   if (loading) return loading
   loading = (async () => {
     try {
+      // Avant de charger : le fichier est-il complet ? (coupure de téléchargement, fichier abîmé ou remplacé)
+      const fs = plugin<FsPlugin>('Filesystem')
+      if (fs) {
+        let size: number | null = null
+        try { const st = await fs.stat({ path: path.startsWith('file://') ? path : 'file://' + path }); if (typeof st.size === 'number') size = st.size } catch { /* contrôle impossible : on tente le chargement */ }
+        if (size !== null && size < MIN_BYTES) {
+          await removeLocalModel(uid)
+          throw new Error('Le fichier de l’IA hors ligne est incomplet ou abîmé. Retélécharge-le depuis l’écran « IA hors ligne ».')
+        }
+      }
       let timer = 0
-      const tooLong = new Promise<never>((_, rej) => { timer = window.setTimeout(() => rej(new Error('Le chargement de l’IA du téléphone est trop long (plus de 3 minutes). Ferme complètement Memoa, rouvre-la et réessaie. Si cela continue, le téléphone manque peut-être de mémoire.')), 180_000) })
+      const tooLong = new Promise<never>((_, rej) => { timer = window.setTimeout(() => rej(new Error('Le chargement de l’IA hors ligne est trop long (plus de 3 minutes). Ferme complètement Memoa, rouvre-la et réessaie. Si cela continue, le téléphone manque peut-être de mémoire.')), 180_000) })
       try { await Promise.race([p.setModel({ path, modelType: 'task', maxTokens: 1024, topk: 40, temperature: 0.7 }), tooLong]) } finally { window.clearTimeout(timer) }
       loadedPath = path
     } finally { loading = null }
@@ -518,7 +530,7 @@ export function answerLocally(uid: string, question: string, courseId: string | 
     const message = `Tu es Memo, l'assistant de révision d'un étudiant. Réponds en français simple, en quelques phrases.\n${rules}\n${found.text ? `\n${att ? 'TEXTE JOINT' : 'NOTES'} :\n${found.text}\n` : ''}\nQUESTION : ${question}`
     const c = await p.createChat()
     const chatId = c?.id ?? c?.chatId
-    if (!chatId) throw new Error('Impossible de démarrer la discussion avec l’IA du téléphone.')
+    if (!chatId) throw new Error('Impossible de démarrer la discussion avec l’IA hors ligne.')
     const text = await new Promise<string>((resolve, reject) => {
       let first = 0, idle = 0, cap = 0
       const clear = () => { window.clearTimeout(first); window.clearTimeout(idle); window.clearTimeout(cap) }
@@ -526,13 +538,13 @@ export function answerLocally(uid: string, question: string, courseId: string | 
       const end = () => { clear(); if (current === me) current = null; resolve(me.buf) }
       me.done = () => end()
       me.touch = () => { window.clearTimeout(first); window.clearTimeout(idle); idle = window.setTimeout(end, IDLE_END) }
-      first = window.setTimeout(() => { clear(); if (current === me) current = null; reject(new Error(`L’IA du téléphone n’a renvoyé aucun mot en ${ANSWER_TIMEOUT / 1000} secondes. Réessaie.`)) }, ANSWER_TIMEOUT)
+      first = window.setTimeout(() => { clear(); if (current === me) current = null; reject(new Error(`L’IA hors ligne n’a renvoyé aucun mot en ${ANSWER_TIMEOUT / 1000} secondes. Réessaie.`)) }, ANSWER_TIMEOUT)
       cap = window.setTimeout(end, MAX_TOTAL)
       current = me
-      p.sendMessage({ chatId, message }).catch((e: unknown) => { clear(); if (current === me) current = null; reject(e instanceof Error ? e : new Error('Échec de l’IA du téléphone.')) })
+      p.sendMessage({ chatId, message }).catch((e: unknown) => { clear(); if (current === me) current = null; reject(e instanceof Error ? e : new Error('Échec de l’IA hors ligne.')) })
     })
     let out = text.trim()
-    if (!out) throw new Error('L’IA du téléphone n’a rien répondu. Réessaie.')
+    if (!out) throw new Error('L’IA hors ligne n’a rien répondu. Réessaie.')
     // Le petit modèle oublie parfois la mention : on l'impose quand aucune note ne correspond.
     if (outside && !/^hors de tes notes/i.test(out)) out = OUTSIDE + out
     if (free) out += FREE_HINT

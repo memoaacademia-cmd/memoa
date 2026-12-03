@@ -166,7 +166,7 @@ export default function OfflineAi() {
     try {
       const r = await renewLocalAi(uid)
       if (r === null) setError('Impossible de vérifier pour le moment. Connecte-toi à internet puis réessaie.')
-      else if (r === false) setError('Ton abonnement Premium n’est pas actif : l’IA hors ligne est bloquée. Recharge pour la retrouver.')
+      else if (r === false) setError(localAiGate(uid).reason ?? 'Ton abonnement Premium n’est pas actif : l’IA hors ligne est bloquée. Recharge pour la retrouver.')
       else setNote('C’est réactivé : tu peux de nouveau utiliser l’IA hors ligne.')
     } finally { setPhase('idle'); setTick((t) => t + 1) }
   }

@@ -4,6 +4,7 @@
 //  - Pendant l'installation : affiche un petit bandeau d'avancement sur toutes les pages (sauf l'écran de l'IA hors ligne).
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '../lib/auth'
+import { pingInstall } from '../lib/installs'
 import { getInstall, isLocalAiSupported, isModelInstalled, loadLocalModel, localAiGate, renewLocalAi, subscribeInstall } from '../lib/localai'
 
 function InstallBanner({ uid }: { uid: string }) {
@@ -42,6 +43,7 @@ function InstallBanner({ uid }: { uid: string }) {
 export default function LocalAiKeeper() {
   const { user } = useAuth()
   const uid = user?.id
+  useEffect(() => { void pingInstall() }, []) // compteur d'installations de l'APK (anonyme, une fois par jour)
   useEffect(() => {
     if (!uid || !isLocalAiSupported() || !isModelInstalled(uid)) return
     const sync = () => {
