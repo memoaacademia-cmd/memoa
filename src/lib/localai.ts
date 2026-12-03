@@ -239,12 +239,24 @@ function explainDownloadError(e: unknown, pct: number): Error {
   else if (/unable to resolve|unknownhost|resolve host|dns/.test(low)) cause = 'Le téléphone ne trouve pas le serveur : connexion coupée ou instable.'
   else if (/timeout|timed out|sockettimeout/.test(low)) cause = 'La connexion est trop lente ou s’est figée.'
   else if (/connection reset|connection abort|broken pipe|unexpected end|eof|stream|software caused/.test(low)) cause = 'La connexion a été interrompue en plein téléchargement (Wi-Fi instable, écran éteint ou appli mise en arrière-plan).'
-  else if (/\b(403|401)\b|forbidden|unauthorized/.test(low)) cause = 'Le serveur du modèle refuse l’accès (403/401) : le dépôt n’est peut-être plus public.'
+  else if (/\b(403|401)\b|forbidden|unauthorized/.test(low)) cause = 'Le serveur du modèle refuse l’accès (403/401) : l’adresse temporaire a expiré ou ton droit n’est plus valide.'
   else if (/\b404\b|not found/.test(low)) cause = 'Le fichier du modèle est introuvable sur le serveur (404).'
   else if (/\b(429|5\d\d)\b|too many|unavailable/.test(low)) cause = 'Le serveur du modèle est surchargé ou en panne : réessaie plus tard.'
   else if (/ssl|certificate|handshake|cleartext/.test(low)) cause = 'Problème de connexion sécurisée (réseau filtré ou date du téléphone fausse).'
   else if (/permission|denied|eacces|exists|already/.test(low)) cause = 'Le téléphone refuse d’écrire le fichier (fichier déjà présent ou accès refusé).'
   return new Error(`Téléchargement arrêté à ${pct} %. ${cause} Détail technique : ${raw}`)
+}
+
+/** Demande au serveur une adresse de téléchargement TEMPORAIRE du modèle (le serveur détient la clé du dépôt, jamais le téléphone).
+ *  null = pas d'adresse : on retombe sur l'adresse publique (qui ne marche que tant que le dépôt est public). */
+async function temporaryModelUrl(): Promise<string | null> {
+  if (!supabase || !isOnline()) return null
+  try {
+    const { data, error } = await supabase.functions.invoke(TOKEN_FN, { body: { want: 'download' } })
+    if (error || !data || data.allowed !== true) return null
+    const u = data.downloadUrl
+    return typeof u === 'string' && u.startsWith('https://') ? u : null
+  } catch { return null }
 }
 
 /** Télécharge le modèle (une seule fois). onProgress reçoit un pourcentage de 0 à 100. */
@@ -256,7 +268,7 @@ export async function downloadLocalModel(uid: string, onProgress: (pct: number) 
   try {
     handle = await p.addListener('downloadProgress', (e) => { if (typeof e.progress === 'number') { last = Math.max(0, Math.min(100, Math.round(e.progress))); onProgress(last) } })
     let r: { path: string }
-    try { r = await p.downloadModel({ url: MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
+    try { r = await p.downloadModel({ url: (await temporaryModelUrl()) ?? MODEL.url, filename: MODEL.file }) } catch (e) { throw explainDownloadError(e, last) }
     if (!r || typeof r.path !== 'string' || !r.path) throw new Error('Le téléchargement n’a pas donné de fichier.')
     // Contrôle de taille quand c'est possible (le plugin n'offre pas de contrôle d'empreinte).
     const fs = plugin<FsPlugin>('Filesystem')
@@ -309,7 +321,7 @@ async function adoptExisting(uid: string): Promise<boolean> {
 }
 
 const MAX_ATTEMPTS = 3
-const NO_RETRY = /Pas assez de place|refuse l’accès|introuvable sur le serveur/
+const NO_RETRY = /Pas assez de place|introuvable sur le serveur/
 
 /** Garde l'écran allumé pendant le téléchargement (Android coupe sinon la connexion). Sans effet si le téléphone ne le permet pas. */
 function keepAwake(): () => void {
