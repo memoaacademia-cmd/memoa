@@ -664,8 +664,53 @@ async function callOpenAICompatible(model: string, system: string, turns: Turn[]
 // Combo de récupération (AI_MODEL_FALLBACK, par ex. « memoa ») : si le combo choisi échoue, on retente UNE fois avec lui.
 // Pas de repli si le secret est vide, si c'est déjà ce combo, ou si la première tentative a déjà pris plus de 40 s (pour ne pas faire attendre l'étudiant trop longtemps).
 const MODEL_FALLBACK = (Deno.env.get('AI_MODEL_FALLBACK') ?? '').trim()
+// ---- SandBase en PREMIER, OmniRoute en secours ----
+// Actif seulement si le secret SANDBASE_API_KEY existe : sans lui, rien ne change (pour revenir en arrière, supprimer ce secret).
+//   SANDBASE_MODELS       → modèles essayés dans l'ordre, séparés par des virgules   [défaut : anthropic/claude-haiku-5.5]
+//   SANDBASE_MODELS_HEAVY → facultatif : autre ordre pour les tâches AI_MODEL_HEAVY  (TP, résumés, notes)
+// Photos, audio et images passent toujours par OmniRoute (AI_BASE_URL).
+const SANDBASE_URL = 'https://api.sandbase.ai/v1/chat/completions'
+const modelList = (k: string) => (Deno.env.get(k) ?? '').split(',').map((m) => m.trim()).filter(Boolean)
+
+async function callSandbase(key: string, model: string, system: string, turns: Turn[], maxTokens: number) {
+  const res = await fetch(SANDBASE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    // Pas de « temperature » : certains modèles récents la refusent. 256 au minimum pour ne pas recevoir une réponse vide.
+    body: JSON.stringify({ model, max_tokens: Math.max(maxTokens, 256), messages: [{ role: 'system', content: system }, ...turns.map((t) => ({ role: t.role, content: t.content }))] }),
+    signal: AbortSignal.timeout(45_000)
+  })
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ')
+    throw new Error(`SandBase : HTTP ${res.status} (modèle « ${model} ») ${detail}`)
+  }
+  const data = await res.json()
+  const text = String(data.choices?.[0]?.message?.content ?? '').trim()
+  if (!text) throw new Error(`SandBase : réponse vide (modèle « ${model} »)`)
+  // Le préfixe « sandbase: » permet de voir dans le journal (ai_usage) quelle route a répondu.
+  return { text, model: `sandbase:${model}`.slice(0, 120), truncated: data.choices?.[0]?.finish_reason === 'length', tokensIn: data.usage?.prompt_tokens ?? 0, tokensOut: data.usage?.completion_tokens ?? 0 }
+}
+
 async function callModel(model: string, system: string, turns: Turn[], maxTokens: number) {
   const started = Date.now()
+  const key = (Deno.env.get('SANDBASE_API_KEY') ?? '').trim()
+  if (key) {
+    const heavy = model === MODEL_HEAVY ? modelList('SANDBASE_MODELS_HEAVY') : []
+    const base = modelList('SANDBASE_MODELS')
+    const list = heavy.length ? heavy : base.length ? base : ['anthropic/claude-haiku-5.5']
+    for (const m of list) {
+      try {
+        return await callSandbase(key, m, system, turns, maxTokens)
+      } catch (e) {
+        console.error('ai-gateway SandBase en échec :', (e as Error).message)
+        if (Date.now() - started > 20_000) break // trop long : on passe directement à OmniRoute
+      }
+    }
+  }
+  return await callOmni(model, system, turns, maxTokens, started)
+}
+
+async function callOmni(model: string, system: string, turns: Turn[], maxTokens: number, started: number) {
   try {
     return await callModelOnce(model, system, turns, maxTokens)
   } catch (e) {
@@ -844,6 +889,35 @@ const PHOTO_SYSTEM =
   "5) Un mot vraiment illisible : écris [illisible] à sa place ; ne devine jamais. 6) Écriture manuscrite : lis-la avec soin, mot par mot. " +
   "7) Ta réponse contient UNIQUEMENT la transcription : pas de « Voici », pas de salutation, pas de conclusion. S'il n'y a aucun texte sur l'image, réponds exactement : AUCUN_TEXTE"
 
+// Photos : SandBase d'abord (SANDBASE_VISION_MODEL, défaut Haiku), puis OmniRoute (VISION_MODEL) en secours.
+async function visionSandbase(dataUrl: string) {
+  const key = (Deno.env.get('SANDBASE_API_KEY') ?? '').trim()
+  if (!key) return null
+  const model = (Deno.env.get('SANDBASE_VISION_MODEL') ?? '').trim() || 'anthropic/claude-haiku-5.5'
+  try {
+    const res = await fetch(SANDBASE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model, max_tokens: 4000,
+        messages: [
+          { role: 'system', content: PHOTO_SYSTEM },
+          { role: 'user', content: [{ type: 'text', text: 'Transcris cette photo.' }, { type: 'image_url', image_url: { url: dataUrl } }] }
+        ]
+      }),
+      signal: AbortSignal.timeout(35_000)
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 300).replace(/\s+/g, ' ')}`)
+    const data = await res.json()
+    const text = String(data.choices?.[0]?.message?.content ?? '').trim()
+    if (!text) throw new Error('réponse vide')
+    return { text, model: `sandbase:${model}`.slice(0, 120), tokensIn: data.usage?.prompt_tokens ?? 0, tokensOut: data.usage?.completion_tokens ?? 0 }
+  } catch (e) {
+    console.error(`ai-gateway SandBase photo en échec (modèle « ${model} ») :`, (e as Error).message)
+    return null
+  }
+}
+
 async function callVision(model: string, dataUrl: string) {
   const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
   if (!m) throw new Error('image invalide')
@@ -907,7 +981,7 @@ async function readPhoto(req: Request, userId: string, body: Record<string, unkn
   if (denied) return json(req, denied.status, { error: denied.error, code: (denied as { code?: string }).code })
   try {
     const t0 = Date.now()
-    const r = await callVision(VISION_MODEL, image).catch((e) => {
+    const r = (await visionSandbase(image)) ?? await callVision(VISION_MODEL, image).catch((e) => {
       if (!MODEL_FALLBACK || MODEL_FALLBACK === VISION_MODEL || Date.now() - t0 > 30_000) throw e
       console.error(`ai-gateway photo repli « ${VISION_MODEL} » → « ${MODEL_FALLBACK} » :`, (e as Error).message)
       return callVision(MODEL_FALLBACK, image)
